@@ -7,20 +7,26 @@ import feedparser
 from google import genai
 
 FEEDS = [
-    # --- P1: Active Outages, Windows Update Breakage & Security ---
+    # --- UK National Security, Public Sector & Cyber Advisories ---
+    "https://www.ncsc.gov.uk/api/1/services/v1/all-rss-feed.xml",
+    "https://digital.nhs.uk/feed/cyber-alerts-feed.xml",
+    "https://gds.blog.gov.uk/feed/",
+    "https://technology.blog.gov.uk/feed/",
+
+    # --- Active Outages, Windows Update Breakage & Security ---
     "https://status.cloud.microsoft/api/feed/mac",
     "https://www.bleepingcomputer.com/feed/",
     "https://www.windowslatest.com/feed/",
-    "https://www.reddit.com/r/Intune/hot/.rss",       # Early warning on OOBE, Office sign-in, Intune bugs
-    "https://www.reddit.com/r/sysadmin/top/.rss?t=day",  # Active Windows Update & service outages
+    "https://www.reddit.com/r/Intune/hot/.rss",
+    "https://www.reddit.com/r/sysadmin/top/.rss?t=day",
 
-    # --- P2/P3: Windows Update, Autopilot, OOBE & Endpoint Specialists ---
-    "https://patchmypc.com/blog/feed/",               # Rudy Ooms & Intune/Patch My PC team
-    "https://call4cloud.nl/feed/",                    # Rudy Ooms deep dives (OOBE, Autopilot, Intune)
-    "https://oofhours.com/feed/",                     # Michael Niehaus (Autopilot & OOBE)
-    "https://petervanderwoude.nl/feed/",              # Intune & Windows management
-    "https://deploymentresearch.com/feed/",           # OSD / ConfigMgr / Intune
-    "https://garytown.com/feed/",                     # ConfigMgr / Windows Update / Intune
+    # --- Windows Update, Autopilot, OOBE & Endpoint Specialists ---
+    "https://patchmypc.com/blog/feed/",
+    "https://call4cloud.nl/feed/",
+    "https://oofhours.com/feed/",
+    "https://petervanderwoude.nl/feed/",
+    "https://deploymentresearch.com/feed/",
+    "https://garytown.com/feed/",
 
     # --- Microsoft Entra, Learn & Release Notes ---
     "https://techcommunity.microsoft.com/t5/s/gxcuf89792/rss/board?board.id=microsoft-entra-blog",
@@ -37,7 +43,7 @@ FEEDS = [
 
 HTML_OUT_FILE = Path("daily_broadsheet.html")
 MAX_ITEMS_PER_FEED = 4
-MAX_TOTAL_ITEMS = 30
+MAX_TOTAL_ITEMS = 32
 MODEL = "gemini-3.5-flash-lite"
 
 
@@ -45,7 +51,7 @@ def fetch_feed_text(url: str) -> str:
     req = Request(
         url,
         headers={
-            "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) EndpointBriefing/1.0",
+            "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) UKAdminBriefing/1.1",
             "Accept": "application/rss+xml, application/atom+xml, application/xml, text/xml, */*",
         },
     )
@@ -87,55 +93,17 @@ def collect_items() -> list[dict]:
 
 def build_html_from_gemini(items: list[dict], dateline: str) -> str:
     client = genai.Client()
-    prompt = f"""You are a senior endpoint-management systems engineer writing a dry, zero-fluff daily operational briefing for IT administrators.
+    prompt = f"""You are a senior UK enterprise & public-sector endpoint-management systems engineer writing a calm, factual daily operational briefing for IT administrators.
 Date: {dateline}
 
 Return a COMPLETE, valid, self-contained HTML5 document (<!DOCTYPE html> through </html>, with NO ```markdown fences).
 
-STRICT EDITORIAL RULES:
-1. NO tabloid tone, NO clickbait, NO hype adjectives. Write like a calm, technical incident & release briefing.
-2. ORDER ALL CONTENT STRICTLY BY PRIORITY TIER (drop duplicate or low-value fluff items):
-   - P1 — CRITICAL: Service Outages, Broken Windows Updates & Active Exploitation (e.g., update install errors, outages, OOBE/Autopilot blockers, zero-days)
-   - P2 — KNOWN BUGS, OOBE & FIXES: Confirmed bugs, workarounds, patches, and troubleshooting reports
-   - P3 — MAJOR UPDATES & STRUCTURAL CHANGES: New features, policy/architecture changes, Intune/Entra/Apple/Android platform releases
-   - P4 — UPCOMING CHANGES & IMPROVEMENTS: Deprecations, preview features, roadmap items
-3. FOR EVERY INCLUDED ITEM, provide a crisp, scannable synopsis card containing:
-   - Priority badge (P1 / P2 / P3 / P4) and category tag (e.g., Windows Update, OOBE/Autopilot, Outage, Intune, Entra, Apple/Jamf, Android, Security)
-   - Exact headline linked to the original article URL
-   - **Synopsis:** 2–4 concise, factual sentences summarizing the actual technical substance (what broke or changed, who/what versions or builds are affected)
-   - **Status / Fix / Action:** Explicitly state the current status, KB/build/workaround if mentioned in the source, or "Monitor / No fix reported yet" if none is given.
-4. Keep the CSS clean, executive, and readable: crisp white/light-slate cards on a subtle neutral background, clear color-coded left borders for P1 (crimson), P2 (amber), P3 (blue), P4 (slate), clean sans-serif typography, and a compact top summary bar showing item counts per priority.
-
-Items:
-{json.dumps(items, indent=2)}
-"""
-    response = client.models.generate_content(
-        model=MODEL,
-        contents=prompt,
-    )
-    text = (response.text or "").strip()
-    if text.startswith("```"):
-        lines = text.splitlines()
-        if lines[0].startswith("```"):
-            lines = lines[1:]
-        if lines and lines[-1].strip() == "```":
-            lines = lines[:-1]
-        text = "\n".join(lines).strip()
-    return text
-
-
-def main() -> None:
-    items = collect_items()
-    if not items:
-        print("No items collected from any feed.")
-        return
-
-    dateline = datetime.now(timezone.utc).strftime("%A, %d %B %Y")
-    print(f"Sending {len(items)} items to {MODEL}...")
-    html_page = build_html_from_gemini(items, dateline)
-    HTML_OUT_FILE.write_text(html_page, encoding="utf-8")
-    print(f"Done! Open {HTML_OUT_FILE.resolve()} in your browser.")
-
-
-if __name__ == "__main__":
-    main()
+STRICT EDITORIAL & UI RULES:
+1. NO tabloid tone, NO hype, NO clickbait. Keep writing concise, technical, and objective.
+2. ORDER ALL CARDS STRICTLY BY PRIORITY TIER (drop duplicate or low-value noise):
+   - P1 — CRITICAL: Active outages, broken Windows updates, OOBE/Autopilot blockers, exploited vulnerabilities, urgent UK/NCSC/NHS advisories
+   - P2 — BUGS & FIXES: Confirmed bugs, patches, KBs, workarounds, troubleshooting reports
+   - P3 — MAJOR UPDATES & CHANGES: New platform capabilities, Intune/Entra/Apple/Android/UK digital changes
+   - P4 — UPCOMING & IMPROVEMENTS: Upcoming changes, deprecations, previews, roadmap items
+3. EACH CARD MUST have:
+   - `data-priority="P1"` (or `P2`, `P3`, `P4`) on the `<article class="card" data-priority="P1">` element so client-side priority filter
