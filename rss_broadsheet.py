@@ -1,6 +1,8 @@
 import base64
 import html
+from html.parser import HTMLParser
 import json
+import re
 from datetime import datetime, timezone
 from pathlib import Path
 from urllib.request import Request, urlopen
@@ -76,10 +78,12 @@ HN_TOP_STORIES_URL = "https://hacker-news.firebaseio.com/v0/topstories.json"
 HN_ITEM_URL_TEMPLATE = "https://hacker-news.firebaseio.com/v0/item/{item_id}.json"
 
 HTML_OUT_FILE = Path("daily_broadsheet.html")
+ARTICLES_OUT_DIR = Path("articles")
 MAX_ITEMS_PER_FEED = 3
 MAX_TOTAL_ITEMS = 90
 MAX_KEV_ITEMS = 8
 MAX_HN_ITEMS = 8
+MAX_SCRAPED_ARTICLES = 36
 MODEL = "gemini-3.5-flash-lite"
 
 
@@ -111,15 +115,54 @@ class BriefingEdition(BaseModel):
     cards: list[BriefingCard] = Field(default_factory=list)
 
 
-def fetch_url_text(url: str) -> str:
+class ArticleExtractorParser(HTMLParser):
+    """Lightweight stdlib HTML cleaner that extracts readable blocks while skipping nav/chrome."""
+
+    SKIP_TAGS = {"script", "style", "noscript", "svg", "nav", "footer", "header", "aside", "form", "button", "iframe"}
+    BLOCK_TAGS = {"p", "h1", "h2", "h3", "h4", "li", "blockquote", "pre"}
+
+    def __init__(self) -> None:
+        super().__init__()
+        self._skip_depth = 0
+        self._current_tag: str | None = None
+        self._buf: list[str] = []
+        self.blocks: list[tuple[str, str]] = []
+
+    def handle_starttag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
+        t = tag.lower()
+        if t in self.SKIP_TAGS:
+            self._skip_depth += 1
+            return
+        if self._skip_depth == 0 and t in self.BLOCK_TAGS:
+            self._current_tag = t
+            self._buf = []
+
+    def handle_endtag(self, tag: str) -> None:
+        t = tag.lower()
+        if t in self.SKIP_TAGS and self._skip_depth > 0:
+            self._skip_depth -= 1
+            return
+        if self._skip_depth == 0 and self._current_tag == t:
+            text = re.sub(r"\s+", " ", "".join(self._buf)).strip()
+            if len(text) >= 35:
+                self.blocks.append((t, text))
+            self._current_tag = None
+            self._buf = []
+
+    def handle_data(self, data: str) -> None:
+        if self._skip_depth == 0 and self._current_tag is not None:
+            self._buf.append(data)
+
+
+def fetch_url_text(url: str, timeout: int = 15) -> str:
     req = Request(
         url,
         headers={
-            "User-Agent": "UKAdminBriefing/2.4 (endpoint-ops-digest; +https://github.com)",
-            "Accept": "application/rss+xml, application/atom+xml, application/xml, application/json, text/xml, */*",
+            "User-Agent": "UKAdminBriefing/2.5 (endpoint-ops-digest; +https://github.com)",
+            "Accept": "text/html, application/rss+xml, application/atom+xml, application/xml, application/json, text/xml, */*",
         },
     )
-    with urlopen(req, timeout=15) as resp:
+    with urlopen(req, timeout=timeout) as resp:
         return resp.read().decode("utf-8", errors="replace")
 
 
@@ -272,7 +315,29 @@ def safe_url(url: str) -> str:
     return ""
 
 
-def build_inline_manifest_uri(title: str, short_name: str = "UK Ops Brief") -> tuple[str, str]:
+def extract_article_blocks(url: str) -> list[tuple[str, str]]:
+    if not url.startswith(("https://", "http://")):
+        return []
+    raw_html = fetch_url_text(url, timeout=10)
+    parser = ArticleExtractorParser()
+    parser.feed(raw_html)
+    # Deduplicate consecutive identical blocks and cap length for fast mobile pages
+    seen = set()
+    clean_blocks: list[tuple[str, str]] = []
+    for tag, text in parser.blocks:
+        key = text.lower()
+        if key in seen:
+            continue
+        seen.add(key)
+        clean_blocks.append((tag, text))
+        if len(clean_blocks) >= 28:
+            break
+    return clean_blocks
+
+
+def build_inline_manifest_uri(
+    title: str, short_name: str = "UK Ops Brief", start_url: str = "./"
+) -> tuple[str, str]:
     svg_icon = (
         '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 192 192">'
         '<rect width="192" height="192" rx="40" fill="#0f172a"/>'
@@ -288,7 +353,7 @@ def build_inline_manifest_uri(title: str, short_name: str = "UK Ops Brief") -> t
     manifest = {
         "name": title,
         "short_name": short_name,
-        "start_url": "./",
+        "start_url": start_url,
         "scope": "./",
         "display": "standalone",
         "background_color": "#0b1120",
@@ -306,60 +371,8 @@ def build_inline_manifest_uri(title: str, short_name: str = "UK Ops Brief") -> t
     return f"data:application/manifest+json;base64,{manifest_b64}", icon_uri
 
 
-def render_html(edition: BriefingEdition, dateline: str, updated_utc: str) -> str:
+def shared_theme_styles(manifest_uri: str, icon_uri: str, page_title: str) -> str:
     esc = html.escape
-    priority_order = {"P1": 0, "P2": 1, "P3": 2, "P4": 3}
-    sorted_cards = sorted(
-        edition.cards, key=lambda c: priority_order.get(c.priority.upper(), 9)
-    )
-
-    counts = {"P1": 0, "P2": 0, "P3": 0, "P4": 0}
-    categories = set()
-    cards_html_parts = []
-
-    for idx, c in enumerate(sorted_cards):
-        prio = c.priority.upper() if c.priority.upper() in counts else "P3"
-        counts[prio] += 1
-        cat = (c.category or "Industry").strip()
-        categories.add(cat)
-        url = safe_url(c.url)
-        read_link = (
-            f'<a class="ext-link" href="{url}" target="_blank" rel="noopener noreferrer">Source link ↗</a>'
-            if url
-            else ""
-        )
-        pub_span = f" · {esc(c.published)}" if c.published else ""
-        detail_id = f"detail-{idx}"
-
-        cards_html_parts.append(f"""
-      <article class="card" data-priority="{prio}" data-category="{esc(cat)}">
-        <div class="card-top">
-          <span class="badge prio-{prio.lower()}">{prio}</span>
-          <span class="tag">{esc(cat)}</span>
-          <span class="source">{esc(c.source)}{pub_span}</span>
-        </div>
-        <h2 class="headline">{esc(c.headline)}</h2>
-        <p class="synopsis">{esc(c.synopsis)}</p>
-        <div class="detail-panel" id="{detail_id}" hidden>
-          <p class="detail-notes"><strong>Technical Context:</strong> {esc(c.technical_notes)}</p>
-        </div>
-        <div class="action-box">
-          <div class="action-text"><strong>Status / Action:</strong> {esc(c.action)}</div>
-          <div class="card-actions">
-            <button type="button" class="expand-btn" data-target="{detail_id}" aria-expanded="false">More notes</button>
-            {read_link}
-          </div>
-        </div>
-      </article>""")
-
-    cards_html = "\n".join(cards_html_parts) or '<p class="empty">No items passed triage in this run.</p>'
-    cat_buttons = "\n".join(
-        f'<button type="button" class="pill cat-btn" data-cat="{esc(cat)}">{esc(cat)}</button>'
-        for cat in sorted(categories)
-    )
-
-    manifest_uri, icon_uri = build_inline_manifest_uri(edition.title)
-
     return f"""<!DOCTYPE html>
 <html lang="en" data-theme="dark" data-style="console">
 <head>
@@ -374,9 +387,8 @@ def render_html(edition: BriefingEdition, dateline: str, updated_utc: str) -> st
   <link rel="manifest" href="{esc(manifest_uri, quote=True)}" />
   <link rel="icon" type="image/svg+xml" href="{esc(icon_uri, quote=True)}" />
   <link rel="apple-touch-icon" href="{esc(icon_uri, quote=True)}" />
-  <title>{esc(edition.title)} — {esc(dateline)}</title>
+  <title>{esc(page_title)}</title>
   <style>
-    /* Base Palette (Light / Dark) */
     :root {{
       --font-sans: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Inter, sans-serif;
       --font-serif: Georgia, "Times New Roman", "Liberation Serif", serif;
@@ -414,7 +426,6 @@ def render_html(edition: BriefingEdition, dateline: str, updated_utc: str) -> st
       --grid-color: rgba(148, 163, 184, 0.06);
     }}
 
-    /* Style 1: Crisp Ops Console */
     html[data-style="console"] {{
       --body-font: var(--font-sans);
       --head-font: var(--font-mono);
@@ -450,7 +461,6 @@ def render_html(edition: BriefingEdition, dateline: str, updated_utc: str) -> st
       font-size: 0.79rem;
     }}
 
-    /* Style 2: Editorial Broadsheet */
     html[data-style="broadsheet"] {{
       --body-font: var(--font-sans);
       --head-font: var(--font-serif);
@@ -463,9 +473,7 @@ def render_html(edition: BriefingEdition, dateline: str, updated_utc: str) -> st
       --shadow: none;
       --blur: 0px;
     }}
-    html[data-style="broadsheet"] body {{
-      background-image: none;
-    }}
+    html[data-style="broadsheet"] body {{ background-image: none; }}
     html[data-style="broadsheet"] header.hero {{
       border-top: 3px double var(--border);
       border-bottom: 1px solid var(--border);
@@ -479,30 +487,18 @@ def render_html(edition: BriefingEdition, dateline: str, updated_utc: str) -> st
       font-size: clamp(1.5rem, 5.2vw, 2.2rem);
     }}
     html[data-style="broadsheet"] .controls {{
-      border-left: none;
-      border-right: none;
-      border-radius: 0;
-      background: var(--bg-base);
-      box-shadow: none;
-      padding: 0.65rem 0;
+      border-left: none; border-right: none; border-radius: 0;
+      background: var(--bg-base); box-shadow: none; padding: 0.65rem 0;
     }}
     html[data-style="broadsheet"] .card {{
-      background: transparent;
-      border: none;
-      border-bottom: 1px solid var(--border);
-      border-left: none !important;
-      box-shadow: none;
-      border-radius: 0;
+      background: transparent; border: none; border-bottom: 1px solid var(--border);
+      border-left: none !important; box-shadow: none; border-radius: 0;
     }}
     html[data-style="broadsheet"] .action-box {{
-      background: transparent;
-      border: none;
-      border-top: 1px dotted var(--border);
-      padding: 0.55rem 0 0;
-      border-radius: 0;
+      background: transparent; border: none; border-top: 1px dotted var(--border);
+      padding: 0.55rem 0 0; border-radius: 0;
     }}
 
-    /* Style 3: Modern Tactile Glass */
     html[data-style="glass"] {{
       --body-font: var(--font-sans);
       --head-font: var(--font-sans);
@@ -521,12 +517,14 @@ def render_html(edition: BriefingEdition, dateline: str, updated_utc: str) -> st
         radial-gradient(circle at 50% 90%, rgba(99, 102, 241, 0.14), transparent 45%);
       background-attachment: fixed;
     }}
-    html[data-style="glass"] .card {{
+    html[data-style="glass"] .card,
+    html[data-style="glass"] .reader-article {{
       background: rgba(255, 255, 255, 0.72);
       backdrop-filter: blur(var(--blur));
       -webkit-backdrop-filter: blur(var(--blur));
     }}
-    html[data-theme="dark"][data-style="glass"] .card {{
+    html[data-theme="dark"][data-style="glass"] .card,
+    html[data-theme="dark"][data-style="glass"] .reader-article {{
       background: rgba(18, 24, 38, 0.72);
     }}
     html[data-style="glass"] .controls {{
@@ -534,7 +532,6 @@ def render_html(edition: BriefingEdition, dateline: str, updated_utc: str) -> st
       -webkit-backdrop-filter: blur(var(--blur));
     }}
 
-    /* Shared Layout */
     * {{ box-sizing: border-box; -webkit-tap-highlight-color: transparent; }}
     html, body {{
       margin: 0; padding: 0; min-height: 100%;
@@ -550,263 +547,350 @@ def render_html(edition: BriefingEdition, dateline: str, updated_utc: str) -> st
       padding: calc(0.75rem + env(safe-area-inset-top)) calc(0.9rem + env(safe-area-inset-right)) calc(3rem + env(safe-area-inset-bottom)) calc(0.9rem + env(safe-area-inset-left));
     }}
     header.hero {{
-      display: flex;
-      flex-wrap: wrap;
-      align-items: flex-start;
-      justify-content: space-between;
-      gap: 0.75rem;
-      padding: 0.85rem 0 0.7rem;
+      display: flex; flex-wrap: wrap; align-items: flex-start; justify-content: space-between;
+      gap: 0.75rem; padding: 0.85rem 0 0.7rem;
     }}
     .brand-eyebrow {{
-      font-family: var(--meta-font);
-      font-size: 0.72rem;
-      font-weight: 700;
-      letter-spacing: 0.08em;
-      text-transform: uppercase;
-      color: var(--accent);
+      font-family: var(--meta-font); font-size: 0.72rem; font-weight: 700;
+      letter-spacing: 0.08em; text-transform: uppercase; color: var(--accent);
     }}
     header.hero h1 {{
-      font-family: var(--head-font);
-      margin: 0.15rem 0 0.2rem;
-      font-size: clamp(1.35rem, 4.5vw, 1.9rem);
-      line-height: 1.15;
+      font-family: var(--head-font); margin: 0.15rem 0 0.2rem;
+      font-size: clamp(1.35rem, 4.5vw, 1.9rem); line-height: 1.15;
     }}
-    .hero-sub {{
-      margin: 0;
-      font-size: 0.86rem;
-      color: var(--muted);
-    }}
-    .header-actions {{
-      display: flex;
-      flex-wrap: wrap;
-      align-items: center;
-      gap: 0.45rem;
-    }}
+    .hero-sub {{ margin: 0; font-size: 0.86rem; color: var(--muted); }}
+    .header-actions {{ display: flex; flex-wrap: wrap; align-items: center; gap: 0.45rem; }}
     .style-switcher {{
-      display: inline-flex;
-      border: 1px solid var(--border);
-      border-radius: var(--radius-ctrl);
-      background: var(--surface);
-      padding: 2px;
-      gap: 2px;
+      display: inline-flex; border: 1px solid var(--border); border-radius: var(--radius-ctrl);
+      background: var(--surface); padding: 2px; gap: 2px;
     }}
     .style-btn {{
-      min-height: 36px;
-      padding: 0 0.65rem;
-      border: none;
-      border-radius: calc(var(--radius-ctrl) - 2px);
-      background: transparent;
-      color: var(--muted);
-      font-family: var(--meta-font);
-      font-size: 0.74rem;
-      font-weight: 700;
-      cursor: pointer;
+      min-height: 36px; padding: 0 0.65rem; border: none; border-radius: calc(var(--radius-ctrl) - 2px);
+      background: transparent; color: var(--muted); font-family: var(--meta-font);
+      font-size: 0.74rem; font-weight: 700; cursor: pointer;
     }}
-    .style-btn.active {{
-      background: var(--accent);
-      color: #ffffff;
-    }}
-    .theme-btn {{
-      min-height: 40px;
-      padding: 0 0.85rem;
-      border-radius: var(--radius-ctrl);
-      border: 1px solid var(--border);
-      background: var(--surface);
-      color: var(--text);
-      font-family: var(--meta-font);
-      font-size: 0.76rem;
-      font-weight: 700;
-      cursor: pointer;
-      white-space: nowrap;
+    .style-btn.active {{ background: var(--accent); color: #ffffff; }}
+    .theme-btn, .back-link {{
+      min-height: 40px; padding: 0 0.85rem; border-radius: var(--radius-ctrl);
+      border: 1px solid var(--border); background: var(--surface); color: var(--text);
+      font-family: var(--meta-font); font-size: 0.76rem; font-weight: 700; cursor: pointer;
+      white-space: nowrap; text-decoration: none; display: inline-flex; align-items: center;
     }}
     .controls {{
-      position: sticky;
-      top: env(safe-area-inset-top);
-      z-index: 20;
-      margin: 0.25rem 0 1rem;
-      padding: 0.65rem;
-      border-radius: var(--radius-card);
-      background: var(--header-bg);
-      border: 1px solid var(--border);
-      box-shadow: var(--shadow);
-      display: flex;
-      flex-direction: column;
-      gap: 0.5rem;
+      position: sticky; top: env(safe-area-inset-top); z-index: 20; margin: 0.25rem 0 1rem; padding: 0.65rem;
+      border-radius: var(--radius-card); background: var(--header-bg); border: 1px solid var(--border);
+      box-shadow: var(--shadow); display: flex; flex-direction: column; gap: 0.5rem;
     }}
     #search-input {{
-      width: 100%;
-      min-height: 42px;
-      padding: 0 0.85rem;
-      border-radius: var(--radius-ctrl);
-      border: 1px solid var(--border);
-      background: var(--surface);
-      color: var(--text);
-      font-size: 16px;
-      outline: none;
+      width: 100%; min-height: 42px; padding: 0 0.85rem; border-radius: var(--radius-ctrl);
+      border: 1px solid var(--border); background: var(--surface); color: var(--text); font-size: 16px; outline: none;
     }}
     #search-input:focus {{ border-color: var(--accent); }}
-    .pill-strip {{
-      display: flex;
-      gap: 0.35rem;
-      overflow-x: auto;
-      padding-bottom: 2px;
-      scrollbar-width: none;
-    }}
+    .pill-strip {{ display: flex; gap: 0.35rem; overflow-x: auto; padding-bottom: 2px; scrollbar-width: none; }}
     .pill-strip::-webkit-scrollbar {{ display: none; }}
     .pill {{
-      flex: 0 0 auto;
-      min-height: 36px;
-      padding: 0 0.72rem;
-      border-radius: var(--radius-pill);
-      border: 1px solid var(--border);
-      background: var(--surface);
-      color: var(--text);
-      font-family: var(--meta-font);
-      font-size: 0.76rem;
-      font-weight: 700;
-      cursor: pointer;
+      flex: 0 0 auto; min-height: 36px; padding: 0 0.72rem; border-radius: var(--radius-pill);
+      border: 1px solid var(--border); background: var(--surface); color: var(--text);
+      font-family: var(--meta-font); font-size: 0.76rem; font-weight: 700; cursor: pointer;
     }}
-    .pill.active {{
-      background: var(--accent);
-      border-color: var(--accent);
-      color: #ffffff;
-    }}
-    .grid {{
-      display: grid;
-      grid-template-columns: 1fr;
-      gap: var(--grid-gap);
-    }}
-    @media (min-width: 780px) {{
-      .grid {{ grid-template-columns: repeat(2, minmax(0, 1fr)); }}
-    }}
+    .pill.active {{ background: var(--accent); border-color: var(--accent); color: #ffffff; }}
+    .grid {{ display: grid; grid-template-columns: 1fr; gap: var(--grid-gap); }}
+    @media (min-width: 780px) {{ .grid {{ grid-template-columns: repeat(2, minmax(0, 1fr)); }} }}
     .card {{
-      background: var(--surface);
-      border: 1px solid var(--border);
-      border-left-width: 4px;
-      border-radius: var(--radius-card);
-      padding: var(--card-pad);
-      box-shadow: var(--shadow);
-      display: flex;
-      flex-direction: column;
-      gap: 0.5rem;
+      background: var(--surface); border: 1px solid var(--border); border-left-width: 4px;
+      border-radius: var(--radius-card); padding: var(--card-pad); box-shadow: var(--shadow);
+      display: flex; flex-direction: column; gap: 0.5rem;
     }}
     .card[data-priority="P1"] {{ border-left-color: var(--p1); }}
     .card[data-priority="P2"] {{ border-left-color: var(--p2); }}
     .card[data-priority="P3"] {{ border-left-color: var(--p3); }}
     .card[data-priority="P4"] {{ border-left-color: var(--p4); }}
     .card.hidden {{ display: none; }}
-    .card-top {{
-      display: flex;
-      flex-wrap: wrap;
-      align-items: center;
-      gap: 0.35rem;
-      font-family: var(--meta-font);
-      font-size: 0.7rem;
-    }}
-    .badge {{
-      padding: 0.16rem 0.46rem;
-      border-radius: var(--radius-pill);
-      font-weight: 800;
-      letter-spacing: 0.04em;
-    }}
+    .card-top {{ display: flex; flex-wrap: wrap; align-items: center; gap: 0.35rem; font-family: var(--meta-font); font-size: 0.7rem; }}
+    .badge {{ padding: 0.16rem 0.46rem; border-radius: var(--radius-pill); font-weight: 800; letter-spacing: 0.04em; }}
     .prio-p1 {{ color: var(--p1); background: var(--p1-bg); }}
     .prio-p2 {{ color: var(--p2); background: var(--p2-bg); }}
     .prio-p3 {{ color: var(--p3); background: var(--p3-bg); }}
     .prio-p4 {{ color: var(--p4); background: var(--p4-bg); }}
-    .tag {{
-      padding: 0.14rem 0.44rem;
-      border-radius: var(--radius-pill);
-      border: 1px solid var(--border);
-      color: var(--muted);
-      font-weight: 600;
-    }}
-    .source {{
-      color: var(--muted);
-      margin-left: auto;
-      font-size: 0.69rem;
-    }}
-    .headline {{
-      font-family: var(--head-font);
-      margin: 0;
-      font-size: 1.03rem;
-      line-height: 1.3;
-      letter-spacing: -0.01em;
-    }}
-    .synopsis {{
-      margin: 0;
-      font-size: 0.91rem;
-      color: var(--text);
-      opacity: 0.93;
-    }}
+    .tag {{ padding: 0.14rem 0.44rem; border-radius: var(--radius-pill); border: 1px solid var(--border); color: var(--muted); font-weight: 600; }}
+    .source {{ color: var(--muted); margin-left: auto; font-size: 0.69rem; }}
+    .headline {{ font-family: var(--head-font); margin: 0; font-size: 1.03rem; line-height: 1.3; letter-spacing: -0.01em; }}
+    .synopsis {{ margin: 0; font-size: 0.91rem; color: var(--text); opacity: 0.93; }}
     .detail-panel {{
-      padding: 0.6rem 0.7rem;
-      border-radius: var(--radius-ctrl);
-      background: var(--surface-alt);
-      border: 1px dashed var(--border);
+      padding: 0.6rem 0.7rem; border-radius: var(--radius-ctrl); background: var(--surface-alt); border: 1px dashed var(--border);
     }}
-    .detail-notes {{
-      margin: 0;
-      font-size: 0.84rem;
-      color: var(--text);
-    }}
+    .detail-notes {{ margin: 0; font-size: 0.84rem; color: var(--text); }}
     .action-box {{
-      margin-top: auto;
-      padding: 0.6rem 0.7rem;
-      border-radius: var(--radius-ctrl);
-      background: var(--surface-alt);
-      border: 1px solid var(--border);
-      font-size: 0.82rem;
-      color: var(--muted);
-      display: flex;
-      flex-direction: column;
-      gap: 0.4rem;
+      margin-top: auto; padding: 0.6rem 0.7rem; border-radius: var(--radius-ctrl); background: var(--surface-alt);
+      border: 1px solid var(--border); font-size: 0.82rem; color: var(--muted); display: flex; flex-direction: column; gap: 0.4rem;
     }}
     .action-box strong {{ color: var(--text); }}
-    .card-actions {{
-      display: flex;
-      align-items: center;
-      justify-content: space-between;
-      gap: 0.5rem;
-      flex-wrap: wrap;
+    .card-actions {{ display: flex; align-items: center; justify-content: space-between; gap: 0.5rem; flex-wrap: wrap; }}
+    .btn-row {{ display: flex; align-items: center; gap: 0.4rem; flex-wrap: wrap; }}
+    .expand-btn, .reader-btn {{
+      min-height: 34px; padding: 0 0.65rem; border-radius: var(--radius-ctrl); border: 1px solid var(--border);
+      background: var(--surface); color: var(--text); font-family: var(--meta-font);
+      font-size: 0.74rem; font-weight: 700; cursor: pointer; text-decoration: none; display: inline-flex; align-items: center;
     }}
-    .expand-btn {{
-      min-height: 34px;
-      padding: 0 0.65rem;
-      border-radius: var(--radius-ctrl);
-      border: 1px solid var(--border);
-      background: var(--surface);
-      color: var(--text);
-      font-family: var(--meta-font);
-      font-size: 0.74rem;
-      font-weight: 700;
-      cursor: pointer;
+    .reader-btn {{ border-color: var(--accent); color: var(--accent); }}
+    .ext-link {{ color: var(--muted); font-family: var(--meta-font); font-size: 0.74rem; font-weight: 600; text-decoration: none; }}
+    .ext-link:hover {{ color: var(--accent); text-decoration: underline; }}
+    .reader-article {{
+      max-width: 780px; margin: 0.5rem auto 0; background: var(--surface); border: 1px solid var(--border);
+      border-radius: var(--radius-card); padding: 1.15rem 1.1rem; box-shadow: var(--shadow);
+      display: flex; flex-direction: column; gap: 0.85rem;
     }}
-    .ext-link {{
-      color: var(--accent);
-      font-family: var(--meta-font);
-      font-size: 0.76rem;
-      font-weight: 700;
-      text-decoration: none;
+    .reader-section {{
+      padding: 0.8rem 0.85rem; border-radius: var(--radius-ctrl); background: var(--surface-alt); border: 1px solid var(--border);
     }}
-    .ext-link:hover {{ text-decoration: underline; }}
+    .reader-section h2 {{ font-family: var(--head-font); font-size: 0.95rem; margin: 0 0 0.35rem; }}
+    .reader-section p {{ margin: 0; font-size: 0.9rem; }}
+    .reader-body h2, .reader-body h3 {{ font-family: var(--head-font); margin: 1.1rem 0 0.35rem; line-height: 1.25; }}
+    .reader-body p {{ margin: 0 0 0.85rem; font-size: 0.98rem; line-height: 1.62; }}
+    .reader-body blockquote {{
+      margin: 0.8rem 0; padding: 0.5rem 0.85rem; border-left: 3px solid var(--accent);
+      background: var(--surface-alt); color: var(--muted);
+    }}
     .empty {{
-      grid-column: 1 / -1;
-      text-align: center;
-      padding: 2rem 1rem;
-      color: var(--muted);
-      background: var(--surface);
-      border-radius: var(--radius-card);
-      border: 1px solid var(--border);
+      grid-column: 1 / -1; text-align: center; padding: 2rem 1rem; color: var(--muted);
+      background: var(--surface); border-radius: var(--radius-card); border: 1px solid var(--border);
     }}
     .meta-footer {{
-      margin-top: 1.5rem;
-      text-align: center;
-      font-family: var(--meta-font);
-      font-size: 0.74rem;
-      color: var(--muted);
+      margin-top: 1.5rem; text-align: center; font-family: var(--meta-font); font-size: 0.74rem; color: var(--muted);
     }}
   </style>
-</head>
+</head>"""
+
+
+def shared_switcher_script() -> str:
+    return """  <script>
+    (() => {
+      const root = document.documentElement;
+      const themeBtn = document.getElementById("theme-toggle");
+      const themeMeta = document.getElementById("theme-color-meta");
+      const styleBtns = Array.from(document.querySelectorAll(".style-btn"));
+
+      function applyStyle(style) {
+        const valid = ["console", "broadsheet", "glass"];
+        const chosen = valid.includes(style) ? style : "console";
+        root.setAttribute("data-style", chosen);
+        styleBtns.forEach((b) => b.classList.toggle("active", b.dataset.style === chosen));
+        localStorage.setItem("uk_briefing_style", chosen);
+      }
+
+      function applyTheme(theme) {
+        if (theme === "dark") {
+          root.setAttribute("data-theme", "dark");
+          if (themeBtn) themeBtn.textContent = "Light";
+          if (themeMeta) themeMeta.setAttribute("content", "#0b0f17");
+        } else {
+          root.removeAttribute("data-theme");
+          if (themeBtn) themeBtn.textContent = "Dark";
+          if (themeMeta) themeMeta.setAttribute("content", "#f4f6f9");
+        }
+        localStorage.setItem("uk_briefing_theme", theme);
+      }
+
+      applyStyle(localStorage.getItem("uk_briefing_style") || "console");
+      applyTheme(localStorage.getItem("uk_briefing_theme") || "dark");
+
+      styleBtns.forEach((btn) => {
+        btn.addEventListener("click", () => applyStyle(btn.dataset.style));
+      });
+
+      if (themeBtn) {
+        themeBtn.addEventListener("click", () => {
+          applyTheme(root.getAttribute("data-theme") === "dark" ? "light" : "dark");
+        });
+      }
+    })();
+  </script>"""
+
+
+def render_article_reader_html(
+    card: BriefingCard,
+    prio: str,
+    cat: str,
+    reader_rel_path: str,
+    blocks: list[tuple[str, str]],
+    dateline: str,
+) -> str:
+    esc = html.escape
+    manifest_uri, icon_uri = build_inline_manifest_uri(
+        card.headline, short_name="Briefing Note", start_url=f"../{reader_rel_path}"
+    )
+    head = shared_theme_styles(manifest_uri, icon_uri, f"{card.headline} — UK Ops Brief")
+    url = safe_url(card.url)
+    ext_html = (
+        f'<a class="ext-link" href="{url}" target="_blank" rel="noopener noreferrer">Original source ↗</a>'
+        if url
+        else ""
+    )
+
+    if blocks:
+        body_parts = []
+        for tag, text in blocks:
+            if tag in ("h1", "h2", "h3", "h4"):
+                body_parts.append(f"<h2>{esc(text)}</h2>")
+            elif tag == "blockquote":
+                body_parts.append(f"<blockquote><p>{esc(text)}</p></blockquote>")
+            else:
+                body_parts.append(f"<p>{esc(text)}</p>")
+        body_html = "\n        ".join(body_parts)
+    else:
+        body_html = (
+            "<p>Full source HTML could not be extracted cleanly (blocked, paywalled, or feed-only). "
+            "Use the AI synopsis, technical notes, and status box above—or open the original source link if needed.</p>"
+        )
+
+    return f"""{head}
+<body>
+  <div class="shell">
+    <header class="hero">
+      <div>
+        <div class="brand-eyebrow">{esc(dateline)} · {esc(card.source)}</div>
+        <h1>{esc(card.headline)}</h1>
+      </div>
+      <div class="header-actions">
+        <a class="back-link" href="../index.html">← Briefing</a>
+        <div class="style-switcher" role="group" aria-label="Layout style">
+          <button type="button" class="style-btn" data-style="console">Console</button>
+          <button type="button" class="style-btn" data-style="broadsheet">Broadsheet</button>
+          <button type="button" class="style-btn" data-style="glass">Glass</button>
+        </div>
+        <button type="button" id="theme-toggle" class="theme-btn">Light</button>
+      </div>
+    </header>
+
+    <article class="reader-article">
+      <div class="card-top">
+        <span class="badge prio-{prio.lower()}">{prio}</span>
+        <span class="tag">{esc(cat)}</span>
+        <span class="source">{esc(card.source)}{f" · {esc(card.published)}" if card.published else ""}</span>
+      </div>
+
+      <section class="reader-section">
+        <h2>AI Synopsis</h2>
+        <p>{esc(card.synopsis)}</p>
+      </section>
+
+      <section class="reader-section">
+        <h2>Technical Context</h2>
+        <p>{esc(card.technical_notes)}</p>
+      </section>
+
+      <section class="reader-section">
+        <h2>Status / Action</h2>
+        <p>{esc(card.action)}</p>
+      </section>
+
+      <section class="reader-body">
+        <h2>Extracted Article Text</h2>
+        {body_html}
+      </section>
+
+      <div class="card-actions">
+        <a class="back-link" href="../index.html">← Back to Briefing</a>
+        {ext_html}
+      </div>
+    </article>
+  </div>
+{shared_switcher_script()}
+</body>
+</html>
+"""
+
+
+def build_article_pages(sorted_cards: list[BriefingCard], dateline: str) -> dict[int, str]:
+    ARTICLES_OUT_DIR.mkdir(parents=True, exist_ok=True)
+    for old_file in ARTICLES_OUT_DIR.glob("*.html"):
+        old_file.unlink()
+
+    links_by_idx: dict[int, str] = {}
+    fetched_count = 0
+
+    for idx, c in enumerate(sorted_cards):
+        prio = c.priority.upper() if c.priority.upper() in {"P1", "P2", "P3", "P4"} else "P3"
+        cat = (c.category or "Industry").strip()
+        rel_path = f"articles/item-{idx + 1:02d}.html"
+
+        blocks: list[tuple[str, str]] = []
+        if fetched_count < MAX_SCRAPED_ARTICLES and c.url.startswith(("https://", "http://")):
+            fetched_count += 1
+            try:
+                blocks = extract_article_blocks(c.url)
+            except Exception as exc:
+                print(f"[reader-skip] {c.url} -> {exc}")
+
+        page_html = render_article_reader_html(c, prio, cat, rel_path, blocks, dateline)
+        (ARTICLES_OUT_DIR / f"item-{idx + 1:02d}.html").write_text(page_html, encoding="utf-8")
+        links_by_idx[idx] = rel_path
+
+    print(f"[ok]   Built {len(links_by_idx)} in-site reader pages ({fetched_count} URLs fetched).")
+    return links_by_idx
+
+
+def render_html(
+    edition: BriefingEdition,
+    sorted_cards: list[BriefingCard],
+    reader_links: dict[int, str],
+    dateline: str,
+    updated_utc: str,
+) -> str:
+    esc = html.escape
+    counts = {"P1": 0, "P2": 0, "P3": 0, "P4": 0}
+    categories = set()
+    cards_html_parts = []
+
+    for idx, c in enumerate(sorted_cards):
+        prio = c.priority.upper() if c.priority.upper() in counts else "P3"
+        counts[prio] += 1
+        cat = (c.category or "Industry").strip()
+        categories.add(cat)
+        url = safe_url(c.url)
+        reader_href = esc(reader_links[idx], quote=True)
+        read_link = (
+            f'<a class="ext-link" href="{url}" target="_blank" rel="noopener noreferrer">Source ↗</a>'
+            if url
+            else ""
+        )
+        pub_span = f" · {esc(c.published)}" if c.published else ""
+        detail_id = f"detail-{idx}"
+
+        cards_html_parts.append(f"""
+      <article class="card" data-priority="{prio}" data-category="{esc(cat)}">
+        <div class="card-top">
+          <span class="badge prio-{prio.lower()}">{prio}</span>
+          <span class="tag">{esc(cat)}</span>
+          <span class="source">{esc(c.source)}{pub_span}</span>
+        </div>
+        <h2 class="headline"><a href="{reader_href}" style="color:inherit;text-decoration:none;">{esc(c.headline)}</a></h2>
+        <p class="synopsis">{esc(c.synopsis)}</p>
+        <div class="detail-panel" id="{detail_id}" hidden>
+          <p class="detail-notes"><strong>Technical Context:</strong> {esc(c.technical_notes)}</p>
+        </div>
+        <div class="action-box">
+          <div class="action-text"><strong>Status / Action:</strong> {esc(c.action)}</div>
+          <div class="card-actions">
+            <div class="btn-row">
+              <a class="reader-btn" href="{reader_href}">In-page view</a>
+              <button type="button" class="expand-btn" data-target="{detail_id}" aria-expanded="false">More notes</button>
+            </div>
+            {read_link}
+          </div>
+        </div>
+      </article>""")
+
+    cards_html = "\n".join(cards_html_parts) or '<p class="empty">No items passed triage in this run.</p>'
+    cat_buttons = "\n".join(
+        f'<button type="button" class="pill cat-btn" data-cat="{esc(cat)}">{esc(cat)}</button>'
+        for cat in sorted(categories)
+    )
+
+    manifest_uri, icon_uri = build_inline_manifest_uri(edition.title)
+    head = shared_theme_styles(manifest_uri, icon_uri, f"{edition.title} — {dateline}")
+
+    return f"""{head}
 <body>
   <div class="shell">
     <header class="hero">
@@ -847,13 +931,9 @@ def render_html(edition: BriefingEdition, dateline: str, updated_utc: str) -> st
     <p class="empty" id="no-matches" style="display:none;">No briefings match your current search or filters.</p>
     <footer class="meta-footer">Showing <span id="visible-count">{len(sorted_cards)}</span> of {len(sorted_cards)} items · Built for mobile &amp; desktop</footer>
   </div>
-
+{shared_switcher_script()}
   <script>
     (() => {{
-      const root = document.documentElement;
-      const themeBtn = document.getElementById("theme-toggle");
-      const themeMeta = document.getElementById("theme-color-meta");
-      const styleBtns = Array.from(document.querySelectorAll(".style-btn"));
       const searchEl = document.getElementById("search-input");
       const cards = Array.from(document.querySelectorAll(".card"));
       const prioBtns = Array.from(document.querySelectorAll(".prio-btn"));
@@ -863,38 +943,6 @@ def render_html(edition: BriefingEdition, dateline: str, updated_utc: str) -> st
 
       let activePrio = "ALL";
       let activeCat = "ALL";
-
-      function applyStyle(style) {{
-        const valid = ["console", "broadsheet", "glass"];
-        const chosen = valid.includes(style) ? style : "console";
-        root.setAttribute("data-style", chosen);
-        styleBtns.forEach((b) => b.classList.toggle("active", b.dataset.style === chosen));
-        localStorage.setItem("uk_briefing_style", chosen);
-      }}
-
-      function applyTheme(theme) {{
-        if (theme === "dark") {{
-          root.setAttribute("data-theme", "dark");
-          themeBtn.textContent = "Light";
-          if (themeMeta) themeMeta.setAttribute("content", "#0b0f17");
-        }} else {{
-          root.removeAttribute("data-theme");
-          themeBtn.textContent = "Dark";
-          if (themeMeta) themeMeta.setAttribute("content", "#f4f6f9");
-        }}
-        localStorage.setItem("uk_briefing_theme", theme);
-      }}
-
-      applyStyle(localStorage.getItem("uk_briefing_style") || "console");
-      applyTheme(localStorage.getItem("uk_briefing_theme") || "dark");
-
-      styleBtns.forEach((btn) => {{
-        btn.addEventListener("click", () => applyStyle(btn.dataset.style));
-      }});
-
-      themeBtn.addEventListener("click", () => {{
-        applyTheme(root.getAttribute("data-theme") === "dark" ? "light" : "dark");
-      }});
 
       document.querySelectorAll(".expand-btn").forEach((btn) => {{
         btn.addEventListener("click", () => {{
@@ -966,9 +1014,14 @@ def main() -> None:
             print("Keeping existing daily_broadsheet.html intact.")
         return
 
-    html_page = render_html(edition, dateline, updated_utc)
+    priority_order = {"P1": 0, "P2": 1, "P3": 2, "P4": 3}
+    sorted_cards = sorted(
+        edition.cards, key=lambda c: priority_order.get(c.priority.upper(), 9)
+    )
+    reader_links = build_article_pages(sorted_cards, dateline)
+    html_page = render_html(edition, sorted_cards, reader_links, dateline, updated_utc)
     HTML_OUT_FILE.write_text(html_page, encoding="utf-8")
-    print(f"Done! Wrote {HTML_OUT_FILE.resolve()} with {len(edition.cards)} cards.")
+    print(f"Done! Wrote {HTML_OUT_FILE.resolve()} with {len(sorted_cards)} cards.")
 
 
 if __name__ == "__main__":
