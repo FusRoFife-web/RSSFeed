@@ -1,3 +1,4 @@
+import base64
 import html
 import json
 from datetime import datetime, timezone
@@ -98,7 +99,7 @@ def fetch_feed_text(url: str) -> str:
     req = Request(
         url,
         headers={
-            "User-Agent": "UKAdminBriefing/2.1 (endpoint-ops-digest; +https://github.com)",
+            "User-Agent": "UKAdminBriefing/2.2 (endpoint-ops-digest; +https://github.com)",
             "Accept": "application/rss+xml, application/atom+xml, application/xml, text/xml, */*",
         },
     )
@@ -176,6 +177,40 @@ def safe_url(url: str) -> str:
     return ""
 
 
+def build_inline_manifest_uri(title: str, short_name: str = "UK Ops Brief") -> str:
+    svg_icon = (
+        '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 192 192">'
+        '<rect width="192" height="192" rx="40" fill="#0f172a"/>'
+        '<rect x="28" y="42" width="136" height="16" rx="8" fill="#60a5fa"/>'
+        '<rect x="28" y="76" width="104" height="14" rx="7" fill="#e2e8f0"/>'
+        '<rect x="28" y="106" width="120" height="14" rx="7" fill="#94a3b8"/>'
+        '<circle cx="144" cy="142" r="14" fill="#f87171"/>'
+        '</svg>'
+    )
+    svg_b64 = base64.b64encode(svg_icon.encode("utf-8")).decode("ascii")
+    icon_uri = f"data:image/svg+xml;base64,{svg_b64}"
+
+    manifest = {
+        "name": title,
+        "short_name": short_name,
+        "start_url": "./",
+        "scope": "./",
+        "display": "standalone",
+        "background_color": "#0b1120",
+        "theme_color": "#0f172a",
+        "icons": [
+            {
+                "src": icon_uri,
+                "sizes": "192x192 512x512",
+                "type": "image/svg+xml",
+                "purpose": "any maskable",
+            }
+        ],
+    }
+    manifest_b64 = base64.b64encode(json.dumps(manifest).encode("utf-8")).decode("ascii")
+    return f"data:application/manifest+json;base64,{manifest_b64}", icon_uri
+
+
 def render_html(edition: BriefingEdition, dateline: str, updated_utc: str) -> str:
     esc = html.escape
     priority_order = {"P1": 0, "P2": 1, "P3": 2, "P4": 3}
@@ -228,12 +263,22 @@ def render_html(edition: BriefingEdition, dateline: str, updated_utc: str) -> st
         for cat in sorted(categories)
     )
 
+    manifest_uri, icon_uri = build_inline_manifest_uri(edition.title)
+
     return f"""<!DOCTYPE html>
 <html lang="en">
 <head>
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
-  <meta name="theme-color" content="#0f172a" />
+  <meta name="theme-color" id="theme-color-meta" content="#0f172a" />
+  <meta name="mobile-web-app-capable" content="yes" />
+  <meta name="apple-mobile-web-app-capable" content="yes" />
+  <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
+  <meta name="apple-mobile-web-app-title" content="UK Ops Brief" />
+  <meta name="format-detection" content="telephone=no" />
+  <link rel="manifest" href="{esc(manifest_uri, quote=True)}" />
+  <link rel="icon" type="image/svg+xml" href="{esc(icon_uri, quote=True)}" />
+  <link rel="apple-touch-icon" href="{esc(icon_uri, quote=True)}" />
   <title>{esc(edition.title)} — {esc(dateline)}</title>
   <style>
     :root {{
@@ -402,6 +447,7 @@ def render_html(edition: BriefingEdition, dateline: str, updated_utc: str) -> st
     (() => {{
       const root = document.documentElement;
       const themeBtn = document.getElementById("theme-toggle");
+      const themeMeta = document.getElementById("theme-color-meta");
       const searchEl = document.getElementById("search-input");
       const cards = Array.from(document.querySelectorAll(".card"));
       const prioBtns = Array.from(document.querySelectorAll(".prio-btn"));
@@ -416,9 +462,11 @@ def render_html(edition: BriefingEdition, dateline: str, updated_utc: str) -> st
         if (theme === "dark") {{
           root.setAttribute("data-theme", "dark");
           themeBtn.textContent = "Light Mode";
+          if (themeMeta) themeMeta.setAttribute("content", "#0b1120");
         }} else {{
           root.removeAttribute("data-theme");
           themeBtn.textContent = "Dark Mode";
+          if (themeMeta) themeMeta.setAttribute("content", "#eef2f6");
         }}
         localStorage.setItem("uk_briefing_theme", theme);
       }}
