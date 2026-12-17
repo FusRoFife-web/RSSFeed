@@ -115,7 +115,7 @@ def fetch_url_text(url: str) -> str:
     req = Request(
         url,
         headers={
-            "User-Agent": "UKAdminBriefing/2.3 (endpoint-ops-digest; +https://github.com)",
+            "User-Agent": "UKAdminBriefing/2.4 (endpoint-ops-digest; +https://github.com)",
             "Accept": "application/rss+xml, application/atom+xml, application/xml, application/json, text/xml, */*",
         },
     )
@@ -180,7 +180,7 @@ def collect_cisa_kev(limit: int = MAX_KEV_ITEMS) -> list[dict]:
                     link = token.rstrip(";,")
                     break
             if not link and cve_id:
-                link = f"https://www.cisa.gov/known-exploited-vulnerabilities-catalog"
+                link = "https://www.cisa.gov/known-exploited-vulnerabilities-catalog"
 
             summary_parts = [
                 f"{cve_id} ({vendor} {product}): {desc}",
@@ -344,7 +344,7 @@ def render_html(edition: BriefingEdition, dateline: str, updated_utc: str) -> st
           <p class="detail-notes"><strong>Technical Context:</strong> {esc(c.technical_notes)}</p>
         </div>
         <div class="action-box">
-          <div><strong>Status / Action:</strong> {esc(c.action)}</div>
+          <div class="action-text"><strong>Status / Action:</strong> {esc(c.action)}</div>
           <div class="card-actions">
             <button type="button" class="expand-btn" data-target="{detail_id}" aria-expanded="false">More notes</button>
             {read_link}
@@ -361,11 +361,11 @@ def render_html(edition: BriefingEdition, dateline: str, updated_utc: str) -> st
     manifest_uri, icon_uri = build_inline_manifest_uri(edition.title)
 
     return f"""<!DOCTYPE html>
-<html lang="en">
+<html lang="en" data-theme="dark" data-style="console">
 <head>
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
-  <meta name="theme-color" id="theme-color-meta" content="#0f172a" />
+  <meta name="theme-color" id="theme-color-meta" content="#0b0f17" />
   <meta name="mobile-web-app-capable" content="yes" />
   <meta name="apple-mobile-web-app-capable" content="yes" />
   <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
@@ -376,130 +376,435 @@ def render_html(edition: BriefingEdition, dateline: str, updated_utc: str) -> st
   <link rel="apple-touch-icon" href="{esc(icon_uri, quote=True)}" />
   <title>{esc(edition.title)} — {esc(dateline)}</title>
   <style>
+    /* Base Palette (Light / Dark) */
     :root {{
-      --bg-base: #eef2f6;
-      --bg-overlay: rgba(244, 247, 251, 0.88);
-      --surface: rgba(255, 255, 255, 0.92);
-      --surface-solid: #ffffff;
-      --header-bg: rgba(248, 250, 252, 0.88);
+      --font-sans: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Inter, sans-serif;
+      --font-serif: Georgia, "Times New Roman", "Liberation Serif", serif;
+      --font-mono: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+
+      --bg-base: #f4f6f9;
+      --surface: #ffffff;
+      --surface-alt: #f8fafc;
+      --header-bg: rgba(248, 250, 252, 0.90);
       --text: #0f172a;
       --muted: #475569;
-      --border: rgba(15, 23, 42, 0.12);
+      --border: rgba(15, 23, 42, 0.14);
       --accent: #1d4ed8;
       --p1: #dc2626; --p1-bg: rgba(220, 38, 38, 0.11);
       --p2: #d97706; --p2-bg: rgba(217, 119, 6, 0.12);
       --p3: #2563eb; --p3-bg: rgba(37, 99, 235, 0.11);
       --p4: #475569; --p4-bg: rgba(71, 85, 105, 0.12);
-      --shadow: 0 8px 24px rgba(15, 23, 42, 0.06);
-      --bg-photo: url("https://images.unsplash.com/photo-1486406146926-c627a92ad1ab?auto=format&fit=crop&w=1800&q=70");
+      --shadow: 0 4px 16px rgba(15, 23, 42, 0.05);
+      --grid-color: rgba(15, 23, 42, 0.05);
     }}
     [data-theme="dark"] {{
-      --bg-base: #0b1120;
-      --bg-overlay: rgba(11, 17, 32, 0.90);
-      --surface: rgba(19, 28, 46, 0.90);
-      --surface-solid: #131c2e;
-      --header-bg: rgba(15, 23, 42, 0.86);
-      --text: #f1f5f9;
+      --bg-base: #0b0f17;
+      --surface: #121826;
+      --surface-alt: #0f1522;
+      --header-bg: rgba(13, 18, 30, 0.88);
+      --text: #eef2f7;
       --muted: #94a3b8;
-      --border: rgba(148, 163, 184, 0.18);
+      --border: rgba(148, 163, 184, 0.20);
       --accent: #60a5fa;
       --p1: #f87171; --p1-bg: rgba(248, 113, 113, 0.16);
       --p2: #fbbf24; --p2-bg: rgba(251, 191, 36, 0.16);
       --p3: #60a5fa; --p3-bg: rgba(96, 165, 250, 0.16);
       --p4: #94a3b8; --p4-bg: rgba(148, 163, 184, 0.16);
-      --shadow: 0 10px 30px rgba(0, 0, 0, 0.35);
+      --shadow: 0 10px 28px rgba(0, 0, 0, 0.35);
+      --grid-color: rgba(148, 163, 184, 0.06);
     }}
+
+    /* Style 1: Crisp Ops Console */
+    html[data-style="console"] {{
+      --body-font: var(--font-sans);
+      --head-font: var(--font-mono);
+      --meta-font: var(--font-mono);
+      --radius-card: 6px;
+      --radius-ctrl: 6px;
+      --radius-pill: 4px;
+      --card-pad: 0.85rem 0.9rem;
+      --grid-gap: 0.7rem;
+      --blur: 0px;
+    }}
+    html[data-style="console"] body {{
+      background-image:
+        linear-gradient(to right, var(--grid-color) 1px, transparent 1px),
+        linear-gradient(to bottom, var(--grid-color) 1px, transparent 1px);
+      background-size: 28px 28px;
+    }}
+    html[data-style="console"] header.hero h1 {{
+      text-transform: uppercase;
+      letter-spacing: 0.02em;
+      font-size: clamp(1.15rem, 4vw, 1.55rem);
+    }}
+    html[data-style="console"] .brand-eyebrow::before {{
+      content: "// ";
+      opacity: 0.75;
+    }}
+    html[data-style="console"] .action-box {{
+      border-left: 3px solid var(--accent);
+      background: var(--surface-alt);
+    }}
+    html[data-style="console"] .action-text {{
+      font-family: var(--font-mono);
+      font-size: 0.79rem;
+    }}
+
+    /* Style 2: Editorial Broadsheet */
+    html[data-style="broadsheet"] {{
+      --body-font: var(--font-sans);
+      --head-font: var(--font-serif);
+      --meta-font: var(--font-sans);
+      --radius-card: 0px;
+      --radius-ctrl: 2px;
+      --radius-pill: 999px;
+      --card-pad: 1.05rem 0.25rem;
+      --grid-gap: 0px 2rem;
+      --shadow: none;
+      --blur: 0px;
+    }}
+    html[data-style="broadsheet"] body {{
+      background-image: none;
+    }}
+    html[data-style="broadsheet"] header.hero {{
+      border-top: 3px double var(--border);
+      border-bottom: 1px solid var(--border);
+      padding: 1rem 0;
+      margin-bottom: 0.5rem;
+    }}
+    html[data-style="broadsheet"] header.hero h1 {{
+      font-family: var(--font-serif);
+      font-weight: 700;
+      letter-spacing: -0.015em;
+      font-size: clamp(1.5rem, 5.2vw, 2.2rem);
+    }}
+    html[data-style="broadsheet"] .controls {{
+      border-left: none;
+      border-right: none;
+      border-radius: 0;
+      background: var(--bg-base);
+      box-shadow: none;
+      padding: 0.65rem 0;
+    }}
+    html[data-style="broadsheet"] .card {{
+      background: transparent;
+      border: none;
+      border-bottom: 1px solid var(--border);
+      border-left: none !important;
+      box-shadow: none;
+      border-radius: 0;
+    }}
+    html[data-style="broadsheet"] .action-box {{
+      background: transparent;
+      border: none;
+      border-top: 1px dotted var(--border);
+      padding: 0.55rem 0 0;
+      border-radius: 0;
+    }}
+
+    /* Style 3: Modern Tactile Glass */
+    html[data-style="glass"] {{
+      --body-font: var(--font-sans);
+      --head-font: var(--font-sans);
+      --meta-font: var(--font-sans);
+      --radius-card: 18px;
+      --radius-ctrl: 14px;
+      --radius-pill: 999px;
+      --card-pad: 1.05rem 1.05rem 0.95rem;
+      --grid-gap: 1rem;
+      --blur: 14px;
+    }}
+    html[data-style="glass"] body {{
+      background-image:
+        radial-gradient(circle at 12% 10%, rgba(59, 130, 246, 0.22), transparent 42%),
+        radial-gradient(circle at 88% 18%, rgba(16, 185, 129, 0.14), transparent 40%),
+        radial-gradient(circle at 50% 90%, rgba(99, 102, 241, 0.14), transparent 45%);
+      background-attachment: fixed;
+    }}
+    html[data-style="glass"] .card {{
+      background: rgba(255, 255, 255, 0.72);
+      backdrop-filter: blur(var(--blur));
+      -webkit-backdrop-filter: blur(var(--blur));
+    }}
+    html[data-theme="dark"][data-style="glass"] .card {{
+      background: rgba(18, 24, 38, 0.72);
+    }}
+    html[data-style="glass"] .controls {{
+      backdrop-filter: blur(var(--blur));
+      -webkit-backdrop-filter: blur(var(--blur));
+    }}
+
+    /* Shared Layout */
     * {{ box-sizing: border-box; -webkit-tap-highlight-color: transparent; }}
     html, body {{
       margin: 0; padding: 0; min-height: 100%;
-      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Inter, sans-serif;
-      color: var(--text); background-color: var(--bg-base); line-height: 1.5; overflow-x: hidden;
-    }}
-    body::before {{
-      content: ""; position: fixed; inset: 0; z-index: -2;
-      background-image: var(--bg-photo), radial-gradient(circle at 20% 0%, rgba(37,99,235,0.18), transparent 45%);
-      background-size: cover; background-position: center; background-repeat: no-repeat; filter: saturate(0.45);
-    }}
-    body::after {{
-      content: ""; position: fixed; inset: 0; z-index: -1;
-      background: var(--bg-overlay); backdrop-filter: blur(6px); -webkit-backdrop-filter: blur(6px);
+      font-family: var(--body-font);
+      color: var(--text);
+      background-color: var(--bg-base);
+      line-height: 1.5;
+      overflow-x: hidden;
     }}
     .shell {{
-      max-width: 1120px; margin: 0 auto;
+      max-width: 1120px;
+      margin: 0 auto;
       padding: calc(0.75rem + env(safe-area-inset-top)) calc(0.9rem + env(safe-area-inset-right)) calc(3rem + env(safe-area-inset-bottom)) calc(0.9rem + env(safe-area-inset-left));
     }}
     header.hero {{
-      display: flex; flex-wrap: wrap; align-items: flex-start; justify-content: space-between;
-      gap: 0.75rem; padding: 1rem 0 0.85rem;
+      display: flex;
+      flex-wrap: wrap;
+      align-items: flex-start;
+      justify-content: space-between;
+      gap: 0.75rem;
+      padding: 0.85rem 0 0.7rem;
     }}
-    .brand-eyebrow {{ font-size: 0.72rem; font-weight: 700; letter-spacing: 0.12em; text-transform: uppercase; color: var(--accent); }}
-    header.hero h1 {{ margin: 0.15rem 0 0.2rem; font-size: clamp(1.35rem, 4.5vw, 2rem); line-height: 1.15; letter-spacing: -0.02em; }}
-    .hero-sub {{ margin: 0; font-size: 0.88rem; color: var(--muted); }}
+    .brand-eyebrow {{
+      font-family: var(--meta-font);
+      font-size: 0.72rem;
+      font-weight: 700;
+      letter-spacing: 0.08em;
+      text-transform: uppercase;
+      color: var(--accent);
+    }}
+    header.hero h1 {{
+      font-family: var(--head-font);
+      margin: 0.15rem 0 0.2rem;
+      font-size: clamp(1.35rem, 4.5vw, 1.9rem);
+      line-height: 1.15;
+    }}
+    .hero-sub {{
+      margin: 0;
+      font-size: 0.86rem;
+      color: var(--muted);
+    }}
+    .header-actions {{
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      gap: 0.45rem;
+    }}
+    .style-switcher {{
+      display: inline-flex;
+      border: 1px solid var(--border);
+      border-radius: var(--radius-ctrl);
+      background: var(--surface);
+      padding: 2px;
+      gap: 2px;
+    }}
+    .style-btn {{
+      min-height: 36px;
+      padding: 0 0.65rem;
+      border: none;
+      border-radius: calc(var(--radius-ctrl) - 2px);
+      background: transparent;
+      color: var(--muted);
+      font-family: var(--meta-font);
+      font-size: 0.74rem;
+      font-weight: 700;
+      cursor: pointer;
+    }}
+    .style-btn.active {{
+      background: var(--accent);
+      color: #ffffff;
+    }}
     .theme-btn {{
-      min-height: 44px; padding: 0 0.95rem; border-radius: 999px; border: 1px solid var(--border);
-      background: var(--surface); color: var(--text); font-size: 0.84rem; font-weight: 600; cursor: pointer; white-space: nowrap; box-shadow: var(--shadow);
+      min-height: 40px;
+      padding: 0 0.85rem;
+      border-radius: var(--radius-ctrl);
+      border: 1px solid var(--border);
+      background: var(--surface);
+      color: var(--text);
+      font-family: var(--meta-font);
+      font-size: 0.76rem;
+      font-weight: 700;
+      cursor: pointer;
+      white-space: nowrap;
     }}
     .controls {{
-      position: sticky; top: env(safe-area-inset-top); z-index: 20; margin: 0.25rem 0 1.15rem; padding: 0.7rem;
-      border-radius: 16px; background: var(--header-bg); border: 1px solid var(--border);
-      backdrop-filter: blur(14px); -webkit-backdrop-filter: blur(14px); box-shadow: var(--shadow);
-      display: flex; flex-direction: column; gap: 0.55rem;
+      position: sticky;
+      top: env(safe-area-inset-top);
+      z-index: 20;
+      margin: 0.25rem 0 1rem;
+      padding: 0.65rem;
+      border-radius: var(--radius-card);
+      background: var(--header-bg);
+      border: 1px solid var(--border);
+      box-shadow: var(--shadow);
+      display: flex;
+      flex-direction: column;
+      gap: 0.5rem;
     }}
-    .search-row {{ display: flex; gap: 0.5rem; align-items: center; }}
     #search-input {{
-      width: 100%; min-height: 44px; padding: 0 0.9rem; border-radius: 12px; border: 1px solid var(--border);
-      background: var(--surface-solid); color: var(--text); font-size: 16px; outline: none;
+      width: 100%;
+      min-height: 42px;
+      padding: 0 0.85rem;
+      border-radius: var(--radius-ctrl);
+      border: 1px solid var(--border);
+      background: var(--surface);
+      color: var(--text);
+      font-size: 16px;
+      outline: none;
     }}
     #search-input:focus {{ border-color: var(--accent); }}
-    .pill-strip {{ display: flex; gap: 0.4rem; overflow-x: auto; padding-bottom: 2px; scrollbar-width: none; }}
+    .pill-strip {{
+      display: flex;
+      gap: 0.35rem;
+      overflow-x: auto;
+      padding-bottom: 2px;
+      scrollbar-width: none;
+    }}
     .pill-strip::-webkit-scrollbar {{ display: none; }}
     .pill {{
-      flex: 0 0 auto; min-height: 40px; padding: 0 0.8rem; border-radius: 999px; border: 1px solid var(--border);
-      background: var(--surface-solid); color: var(--text); font-size: 0.82rem; font-weight: 600; cursor: pointer;
+      flex: 0 0 auto;
+      min-height: 36px;
+      padding: 0 0.72rem;
+      border-radius: var(--radius-pill);
+      border: 1px solid var(--border);
+      background: var(--surface);
+      color: var(--text);
+      font-family: var(--meta-font);
+      font-size: 0.76rem;
+      font-weight: 700;
+      cursor: pointer;
     }}
-    .pill.active {{ background: var(--accent); border-color: var(--accent); color: #ffffff; }}
-    .grid {{ display: grid; grid-template-columns: 1fr; gap: 0.9rem; }}
-    @media (min-width: 780px) {{ .grid {{ grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 1.1rem; }} }}
+    .pill.active {{
+      background: var(--accent);
+      border-color: var(--accent);
+      color: #ffffff;
+    }}
+    .grid {{
+      display: grid;
+      grid-template-columns: 1fr;
+      gap: var(--grid-gap);
+    }}
+    @media (min-width: 780px) {{
+      .grid {{ grid-template-columns: repeat(2, minmax(0, 1fr)); }}
+    }}
     .card {{
-      background: var(--surface); border: 1px solid var(--border); border-left-width: 4px; border-radius: 16px;
-      padding: 1rem 1rem 0.95rem; box-shadow: var(--shadow); display: flex; flex-direction: column; gap: 0.55rem;
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-left-width: 4px;
+      border-radius: var(--radius-card);
+      padding: var(--card-pad);
+      box-shadow: var(--shadow);
+      display: flex;
+      flex-direction: column;
+      gap: 0.5rem;
     }}
     .card[data-priority="P1"] {{ border-left-color: var(--p1); }}
     .card[data-priority="P2"] {{ border-left-color: var(--p2); }}
     .card[data-priority="P3"] {{ border-left-color: var(--p3); }}
     .card[data-priority="P4"] {{ border-left-color: var(--p4); }}
     .card.hidden {{ display: none; }}
-    .card-top {{ display: flex; flex-wrap: wrap; align-items: center; gap: 0.4rem; font-size: 0.74rem; }}
-    .badge {{ padding: 0.18rem 0.5rem; border-radius: 6px; font-weight: 800; letter-spacing: 0.04em; }}
+    .card-top {{
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      gap: 0.35rem;
+      font-family: var(--meta-font);
+      font-size: 0.7rem;
+    }}
+    .badge {{
+      padding: 0.16rem 0.46rem;
+      border-radius: var(--radius-pill);
+      font-weight: 800;
+      letter-spacing: 0.04em;
+    }}
     .prio-p1 {{ color: var(--p1); background: var(--p1-bg); }}
     .prio-p2 {{ color: var(--p2); background: var(--p2-bg); }}
     .prio-p3 {{ color: var(--p3); background: var(--p3-bg); }}
     .prio-p4 {{ color: var(--p4); background: var(--p4-bg); }}
-    .tag {{ padding: 0.16rem 0.48rem; border-radius: 6px; border: 1px solid var(--border); color: var(--muted); font-weight: 600; }}
-    .source {{ color: var(--muted); margin-left: auto; font-size: 0.72rem; }}
-    .headline {{ margin: 0; font-size: 1.05rem; line-height: 1.32; letter-spacing: -0.01em; }}
-    .synopsis {{ margin: 0; font-size: 0.93rem; color: var(--text); opacity: 0.94; }}
-    .detail-panel {{
-      padding: 0.65rem 0.75rem; border-radius: 10px; background: var(--surface-solid); border: 1px dashed var(--border);
+    .tag {{
+      padding: 0.14rem 0.44rem;
+      border-radius: var(--radius-pill);
+      border: 1px solid var(--border);
+      color: var(--muted);
+      font-weight: 600;
     }}
-    .detail-notes {{ margin: 0; font-size: 0.86rem; color: var(--text); }}
+    .source {{
+      color: var(--muted);
+      margin-left: auto;
+      font-size: 0.69rem;
+    }}
+    .headline {{
+      font-family: var(--head-font);
+      margin: 0;
+      font-size: 1.03rem;
+      line-height: 1.3;
+      letter-spacing: -0.01em;
+    }}
+    .synopsis {{
+      margin: 0;
+      font-size: 0.91rem;
+      color: var(--text);
+      opacity: 0.93;
+    }}
+    .detail-panel {{
+      padding: 0.6rem 0.7rem;
+      border-radius: var(--radius-ctrl);
+      background: var(--surface-alt);
+      border: 1px dashed var(--border);
+    }}
+    .detail-notes {{
+      margin: 0;
+      font-size: 0.84rem;
+      color: var(--text);
+    }}
     .action-box {{
-      margin-top: auto; padding: 0.65rem 0.75rem; border-radius: 10px; background: var(--bg-overlay);
-      border: 1px solid var(--border); font-size: 0.84rem; color: var(--muted); display: flex; flex-direction: column; gap: 0.45rem;
+      margin-top: auto;
+      padding: 0.6rem 0.7rem;
+      border-radius: var(--radius-ctrl);
+      background: var(--surface-alt);
+      border: 1px solid var(--border);
+      font-size: 0.82rem;
+      color: var(--muted);
+      display: flex;
+      flex-direction: column;
+      gap: 0.4rem;
     }}
     .action-box strong {{ color: var(--text); }}
-    .card-actions {{ display: flex; align-items: center; justify-content: space-between; gap: 0.5rem; flex-wrap: wrap; }}
-    .expand-btn {{
-      min-height: 36px; padding: 0 0.7rem; border-radius: 8px; border: 1px solid var(--border);
-      background: var(--surface-solid); color: var(--text); font-size: 0.8rem; font-weight: 600; cursor: pointer;
+    .card-actions {{
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 0.5rem;
+      flex-wrap: wrap;
     }}
-    .ext-link {{ color: var(--accent); font-size: 0.82rem; font-weight: 600; text-decoration: none; }}
+    .expand-btn {{
+      min-height: 34px;
+      padding: 0 0.65rem;
+      border-radius: var(--radius-ctrl);
+      border: 1px solid var(--border);
+      background: var(--surface);
+      color: var(--text);
+      font-family: var(--meta-font);
+      font-size: 0.74rem;
+      font-weight: 700;
+      cursor: pointer;
+    }}
+    .ext-link {{
+      color: var(--accent);
+      font-family: var(--meta-font);
+      font-size: 0.76rem;
+      font-weight: 700;
+      text-decoration: none;
+    }}
     .ext-link:hover {{ text-decoration: underline; }}
     .empty {{
-      grid-column: 1 / -1; text-align: center; padding: 2rem 1rem; color: var(--muted);
-      background: var(--surface); border-radius: 16px; border: 1px solid var(--border);
+      grid-column: 1 / -1;
+      text-align: center;
+      padding: 2rem 1rem;
+      color: var(--muted);
+      background: var(--surface);
+      border-radius: var(--radius-card);
+      border: 1px solid var(--border);
     }}
-    .meta-footer {{ margin-top: 1.25rem; text-align: center; font-size: 0.78rem; color: var(--muted); }}
+    .meta-footer {{
+      margin-top: 1.5rem;
+      text-align: center;
+      font-family: var(--meta-font);
+      font-size: 0.74rem;
+      color: var(--muted);
+    }}
   </style>
 </head>
 <body>
@@ -510,13 +815,18 @@ def render_html(edition: BriefingEdition, dateline: str, updated_utc: str) -> st
         <h1>{esc(edition.title)}</h1>
         <p class="hero-sub">{esc(edition.subtitle)}</p>
       </div>
-      <button type="button" id="theme-toggle" class="theme-btn">Dark Mode</button>
+      <div class="header-actions">
+        <div class="style-switcher" role="group" aria-label="Layout style">
+          <button type="button" class="style-btn" data-style="console">Console</button>
+          <button type="button" class="style-btn" data-style="broadsheet">Broadsheet</button>
+          <button type="button" class="style-btn" data-style="glass">Glass</button>
+        </div>
+        <button type="button" id="theme-toggle" class="theme-btn">Light</button>
+      </div>
     </header>
 
     <section class="controls" aria-label="Briefing filters">
-      <div class="search-row">
-        <input id="search-input" type="search" placeholder="Search errors, KBs, Intune, OOBE, NCSC..." autocomplete="off" />
-      </div>
+      <input id="search-input" type="search" placeholder="Search errors, KBs, Intune, OOBE, NCSC, CISA..." autocomplete="off" />
       <div class="pill-strip" aria-label="Priority filter">
         <button type="button" class="pill prio-btn active" data-prio="ALL">All ({len(sorted_cards)})</button>
         <button type="button" class="pill prio-btn" data-prio="P1">P1 ({counts["P1"]})</button>
@@ -543,6 +853,7 @@ def render_html(edition: BriefingEdition, dateline: str, updated_utc: str) -> st
       const root = document.documentElement;
       const themeBtn = document.getElementById("theme-toggle");
       const themeMeta = document.getElementById("theme-color-meta");
+      const styleBtns = Array.from(document.querySelectorAll(".style-btn"));
       const searchEl = document.getElementById("search-input");
       const cards = Array.from(document.querySelectorAll(".card"));
       const prioBtns = Array.from(document.querySelectorAll(".prio-btn"));
@@ -553,25 +864,33 @@ def render_html(edition: BriefingEdition, dateline: str, updated_utc: str) -> st
       let activePrio = "ALL";
       let activeCat = "ALL";
 
+      function applyStyle(style) {{
+        const valid = ["console", "broadsheet", "glass"];
+        const chosen = valid.includes(style) ? style : "console";
+        root.setAttribute("data-style", chosen);
+        styleBtns.forEach((b) => b.classList.toggle("active", b.dataset.style === chosen));
+        localStorage.setItem("uk_briefing_style", chosen);
+      }}
+
       function applyTheme(theme) {{
         if (theme === "dark") {{
           root.setAttribute("data-theme", "dark");
-          themeBtn.textContent = "Light Mode";
-          if (themeMeta) themeMeta.setAttribute("content", "#0b1120");
+          themeBtn.textContent = "Light";
+          if (themeMeta) themeMeta.setAttribute("content", "#0b0f17");
         }} else {{
           root.removeAttribute("data-theme");
-          themeBtn.textContent = "Dark Mode";
-          if (themeMeta) themeMeta.setAttribute("content", "#eef2f6");
+          themeBtn.textContent = "Dark";
+          if (themeMeta) themeMeta.setAttribute("content", "#f4f6f9");
         }}
         localStorage.setItem("uk_briefing_theme", theme);
       }}
 
-      const savedTheme = localStorage.getItem("uk_briefing_theme");
-      if (savedTheme) {{
-        applyTheme(savedTheme);
-      }} else if (window.matchMedia && window.matchMedia("(prefers-color-scheme: dark)").matches) {{
-        applyTheme("dark");
-      }}
+      applyStyle(localStorage.getItem("uk_briefing_style") || "console");
+      applyTheme(localStorage.getItem("uk_briefing_theme") || "dark");
+
+      styleBtns.forEach((btn) => {{
+        btn.addEventListener("click", () => applyStyle(btn.dataset.style));
+      }});
 
       themeBtn.addEventListener("click", () => {{
         applyTheme(root.getAttribute("data-theme") === "dark" ? "light" : "dark");
