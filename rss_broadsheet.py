@@ -98,7 +98,7 @@ def fetch_feed_text(url: str) -> str:
     req = Request(
         url,
         headers={
-            "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) UKAdminBriefing/2.1",
+            "User-Agent": "UKAdminBriefing/2.1 (endpoint-ops-digest; +https://github.com)",
             "Accept": "application/rss+xml, application/atom+xml, application/xml, text/xml, */*",
         },
     )
@@ -494,7 +494,14 @@ def main() -> None:
     dateline = now_utc.strftime("%A, %d %B %Y")
     updated_utc = now_utc.strftime("%H:%M UTC")
     print(f"Sending {len(items)} items to {MODEL}...")
-    edition = generate_briefing(items, dateline)
+    try:
+        edition = generate_briefing(items, dateline)
+    except Exception as exc:
+        print(f"[error] Gemini briefing failed: {exc}")
+        if HTML_OUT_FILE.exists():
+            print("Keeping existing daily_broadsheet.html intact.")
+        return
+
     html_page = render_html(edition, dateline, updated_utc)
     HTML_OUT_FILE.write_text(html_page, encoding="utf-8")
     print(f"Done! Wrote {HTML_OUT_FILE.resolve()} with {len(edition.cards)} cards.")
