@@ -60,8 +60,6 @@ FEEDS = [
     "https://developer.android.com/feeds/androidx-release-notes.xml",
 ]
 
-
-
 HTML_OUT_FILE = Path("daily_broadsheet.html")
 MAX_ITEMS_PER_FEED = 3
 MAX_TOTAL_ITEMS = 80
@@ -316,4 +314,191 @@ def render_html(edition: BriefingEdition, dateline: str, updated_utc: str) -> st
     .pill-strip {{ display: flex; gap: 0.4rem; overflow-x: auto; padding-bottom: 2px; scrollbar-width: none; }}
     .pill-strip::-webkit-scrollbar {{ display: none; }}
     .pill {{
-      flex: 0 0 auto; min-height: 40px; padding: 0 0.8rem; border-radius: 999
+      flex: 0 0 auto; min-height: 40px; padding: 0 0.8rem; border-radius: 999px; border: 1px solid var(--border);
+      background: var(--surface-solid); color: var(--text); font-size: 0.82rem; font-weight: 600; cursor: pointer;
+    }}
+    .pill.active {{ background: var(--accent); border-color: var(--accent); color: #ffffff; }}
+    .grid {{ display: grid; grid-template-columns: 1fr; gap: 0.9rem; }}
+    @media (min-width: 780px) {{ .grid {{ grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 1.1rem; }} }}
+    .card {{
+      background: var(--surface); border: 1px solid var(--border); border-left-width: 4px; border-radius: 16px;
+      padding: 1rem 1rem 0.95rem; box-shadow: var(--shadow); display: flex; flex-direction: column; gap: 0.55rem;
+    }}
+    .card[data-priority="P1"] {{ border-left-color: var(--p1); }}
+    .card[data-priority="P2"] {{ border-left-color: var(--p2); }}
+    .card[data-priority="P3"] {{ border-left-color: var(--p3); }}
+    .card[data-priority="P4"] {{ border-left-color: var(--p4); }}
+    .card.hidden {{ display: none; }}
+    .card-top {{ display: flex; flex-wrap: wrap; align-items: center; gap: 0.4rem; font-size: 0.74rem; }}
+    .badge {{ padding: 0.18rem 0.5rem; border-radius: 6px; font-weight: 800; letter-spacing: 0.04em; }}
+    .prio-p1 {{ color: var(--p1); background: var(--p1-bg); }}
+    .prio-p2 {{ color: var(--p2); background: var(--p2-bg); }}
+    .prio-p3 {{ color: var(--p3); background: var(--p3-bg); }}
+    .prio-p4 {{ color: var(--p4); background: var(--p4-bg); }}
+    .tag {{ padding: 0.16rem 0.48rem; border-radius: 6px; border: 1px solid var(--border); color: var(--muted); font-weight: 600; }}
+    .source {{ color: var(--muted); margin-left: auto; font-size: 0.72rem; }}
+    .headline {{ margin: 0; font-size: 1.05rem; line-height: 1.32; letter-spacing: -0.01em; }}
+    .synopsis {{ margin: 0; font-size: 0.93rem; color: var(--text); opacity: 0.94; }}
+    .detail-panel {{
+      padding: 0.65rem 0.75rem; border-radius: 10px; background: var(--surface-solid); border: 1px dashed var(--border);
+    }}
+    .detail-notes {{ margin: 0; font-size: 0.86rem; color: var(--text); }}
+    .action-box {{
+      margin-top: auto; padding: 0.65rem 0.75rem; border-radius: 10px; background: var(--bg-overlay);
+      border: 1px solid var(--border); font-size: 0.84rem; color: var(--muted); display: flex; flex-direction: column; gap: 0.45rem;
+    }}
+    .action-box strong {{ color: var(--text); }}
+    .card-actions {{ display: flex; align-items: center; justify-content: space-between; gap: 0.5rem; flex-wrap: wrap; }}
+    .expand-btn {{
+      min-height: 36px; padding: 0 0.7rem; border-radius: 8px; border: 1px solid var(--border);
+      background: var(--surface-solid); color: var(--text); font-size: 0.8rem; font-weight: 600; cursor: pointer;
+    }}
+    .ext-link {{ color: var(--accent); font-size: 0.82rem; font-weight: 600; text-decoration: none; }}
+    .ext-link:hover {{ text-decoration: underline; }}
+    .empty {{
+      grid-column: 1 / -1; text-align: center; padding: 2rem 1rem; color: var(--muted);
+      background: var(--surface); border-radius: 16px; border: 1px solid var(--border);
+    }}
+    .meta-footer {{ margin-top: 1.25rem; text-align: center; font-size: 0.78rem; color: var(--muted); }}
+  </style>
+</head>
+<body>
+  <div class="shell">
+    <header class="hero">
+      <div>
+        <div class="brand-eyebrow">{esc(dateline)} · Updated {esc(updated_utc)}</div>
+        <h1>{esc(edition.title)}</h1>
+        <p class="hero-sub">{esc(edition.subtitle)}</p>
+      </div>
+      <button type="button" id="theme-toggle" class="theme-btn">Dark Mode</button>
+    </header>
+
+    <section class="controls" aria-label="Briefing filters">
+      <div class="search-row">
+        <input id="search-input" type="search" placeholder="Search errors, KBs, Intune, OOBE, NCSC..." autocomplete="off" />
+      </div>
+      <div class="pill-strip" aria-label="Priority filter">
+        <button type="button" class="pill prio-btn active" data-prio="ALL">All ({len(sorted_cards)})</button>
+        <button type="button" class="pill prio-btn" data-prio="P1">P1 ({counts["P1"]})</button>
+        <button type="button" class="pill prio-btn" data-prio="P2">P2 ({counts["P2"]})</button>
+        <button type="button" class="pill prio-btn" data-prio="P3">P3 ({counts["P3"]})</button>
+        <button type="button" class="pill prio-btn" data-prio="P4">P4 ({counts["P4"]})</button>
+      </div>
+      <div class="pill-strip" aria-label="Topic filter">
+        <button type="button" class="pill cat-btn active" data-cat="ALL">All Topics</button>
+        {cat_buttons}
+      </div>
+    </section>
+
+    <main class="grid" id="cards-grid">
+      {cards_html}
+    </main>
+
+    <p class="empty" id="no-matches" style="display:none;">No briefings match your current search or filters.</p>
+    <footer class="meta-footer">Showing <span id="visible-count">{len(sorted_cards)}</span> of {len(sorted_cards)} items · Built for mobile &amp; desktop</footer>
+  </div>
+
+  <script>
+    (() => {{
+      const root = document.documentElement;
+      const themeBtn = document.getElementById("theme-toggle");
+      const searchEl = document.getElementById("search-input");
+      const cards = Array.from(document.querySelectorAll(".card"));
+      const prioBtns = Array.from(document.querySelectorAll(".prio-btn"));
+      const catBtns = Array.from(document.querySelectorAll(".cat-btn"));
+      const noMatches = document.getElementById("no-matches");
+      const visibleCount = document.getElementById("visible-count");
+
+      let activePrio = "ALL";
+      let activeCat = "ALL";
+
+      function applyTheme(theme) {{
+        if (theme === "dark") {{
+          root.setAttribute("data-theme", "dark");
+          themeBtn.textContent = "Light Mode";
+        }} else {{
+          root.removeAttribute("data-theme");
+          themeBtn.textContent = "Dark Mode";
+        }}
+        localStorage.setItem("uk_briefing_theme", theme);
+      }}
+
+      const savedTheme = localStorage.getItem("uk_briefing_theme");
+      if (savedTheme) {{
+        applyTheme(savedTheme);
+      }} else if (window.matchMedia && window.matchMedia("(prefers-color-scheme: dark)").matches) {{
+        applyTheme("dark");
+      }}
+
+      themeBtn.addEventListener("click", () => {{
+        applyTheme(root.getAttribute("data-theme") === "dark" ? "light" : "dark");
+      }});
+
+      document.querySelectorAll(".expand-btn").forEach((btn) => {{
+        btn.addEventListener("click", () => {{
+          const panel = document.getElementById(btn.dataset.target);
+          if (!panel) return;
+          const isOpen = !panel.hidden;
+          panel.hidden = isOpen;
+          btn.setAttribute("aria-expanded", String(!isOpen));
+          btn.textContent = isOpen ? "More notes" : "Less notes";
+        }});
+      }});
+
+      function applyFilters() {{
+        const q = (searchEl.value || "").trim().toLowerCase();
+        let shown = 0;
+        for (const card of cards) {{
+          const matchPrio = activePrio === "ALL" || card.dataset.priority === activePrio;
+          const matchCat = activeCat === "ALL" || card.dataset.category === activeCat;
+          const matchQuery = !q || card.textContent.toLowerCase().includes(q);
+          const visible = matchPrio && matchCat && matchQuery;
+          card.classList.toggle("hidden", !visible);
+          if (visible) shown += 1;
+        }}
+        visibleCount.textContent = String(shown);
+        noMatches.style.display = shown === 0 ? "block" : "none";
+      }}
+
+      prioBtns.forEach((btn) => {{
+        btn.addEventListener("click", () => {{
+          activePrio = btn.dataset.prio;
+          prioBtns.forEach((b) => b.classList.toggle("active", b === btn));
+          applyFilters();
+        }});
+      }});
+
+      catBtns.forEach((btn) => {{
+        btn.addEventListener("click", () => {{
+          activeCat = btn.dataset.cat;
+          catBtns.forEach((b) => b.classList.toggle("active", b === btn));
+          applyFilters();
+        }});
+      }});
+
+      searchEl.addEventListener("input", applyFilters);
+    }})();
+  </script>
+</body>
+</html>
+"""
+
+
+def main() -> None:
+    items = collect_items()
+    if not items:
+        print("No items collected from any feed.")
+        return
+
+    now_utc = datetime.now(timezone.utc)
+    dateline = now_utc.strftime("%A, %d %B %Y")
+    updated_utc = now_utc.strftime("%H:%M UTC")
+    print(f"Sending {len(items)} items to {MODEL}...")
+    edition = generate_briefing(items, dateline)
+    html_page = render_html(edition, dateline, updated_utc)
+    HTML_OUT_FILE.write_text(html_page, encoding="utf-8")
+    print(f"Done! Wrote {HTML_OUT_FILE.resolve()} with {len(edition.cards)} cards.")
+
+
+if __name__ == "__main__":
+    main()
