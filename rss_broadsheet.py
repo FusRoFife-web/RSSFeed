@@ -14,21 +14,58 @@ FEEDS = [
     "https://digital.nhs.uk/feed/cyber-alerts-feed.xml",
     "https://gds.blog.gov.uk/feed/",
     "https://technology.blog.gov.uk/feed/",
+    "https://www.cisa.gov/cybersecurity-advisories/all.xml",
 
-    # --- Active Outages, Windows Update Breakage & Security ---
-    "https://status.cloud.microsoft/api/feed/mac",
-    "https://www.bleepingcomputer.com/feed/",
-    "https://www.windowslatest.com/feed/",
-    "https://www.reddit.com/r/Intune/hot/.rss",
-    "https://www.reddit.com/r/sysadmin/top/.rss?t=day",
+    # --- BleepingComputer, Security & Vulnerability Tracking ---
+    "https://www.bleepingcomputer.com/feed/",                                         # All news
+    "https://www.bleepingcomputer.com/forum45.xml",                                   # General Security forum
+    "https://api.msrc.microsoft.com/update-guide/rss",                                # Official Microsoft Vulnerability Guide
+    "https://www.microsoft.com/en-us/security/blog/feed/",                            # Microsoft Security Blog
+
+    # --- Microsoft 365, Windows 365, Outages & Roadmap ---
+    "https://status.cloud.microsoft/api/feed/mac",                                    # M365 Service Health (Mac/Cloud)
+    "https://www.microsoft.com/releasecommunications/api/v2/m365/rss/",               # M365 / Windows 365 Roadmap
+    "https://www.microsoft.com/en-us/microsoft-365/RoadmapFeatureRSS",                # M365 Feature Roadmap
+    "https://www.microsoft.com/releasecommunications/api/v2/azure/rss",               # Azure / Entra / Cloud updates
+    "https://techcommunity.microsoft.com/gxcuf89792/rss/board?board.id=Microsoft-Security-Baselines",  # Security Baselines
 
     # --- Windows Update, Autopilot, OOBE & Endpoint Specialists ---
+    "https://www.windowslatest.com/feed/",
     "https://patchmypc.com/blog/feed/",
     "https://call4cloud.nl/feed/",
     "https://oofhours.com/feed/",
     "https://petervanderwoude.nl/feed/",
     "https://deploymentresearch.com/feed/",
     "https://garytown.com/feed/",
+    "https://adamtheautomator.com/feed/",                                             # PowerShell / IT Automation
+    "https://4sysops.com/feed/",                                                      # Windows / M365 / Admin
+
+    # --- Community Early Warning (Outages, OOBE, Intune Bugs) ---
+    "https://www.reddit.com/r/Intune/hot/.rss",
+    "https://www.reddit.com/r/sysadmin/top/.rss?t=day",
+
+    # --- Microsoft Entra & Learn Release Notes ---
+    "https://techcommunity.microsoft.com/t5/s/gxcuf89792/rss/board?board.id=microsoft-entra-blog",
+    "https://entra.news/feed",
+    "https://learn.microsoft.com/api/search/rss?search=%22Windows%2011%22%20%22known%20issues%22&locale=en-us",
+    "https://learn.microsoft.com/api/search/rss?search=%22Microsoft%20Intune%22%20%22what%27s%20new%22&locale=en-us",
+    "https://learn.microsoft.com/api/search/rss?search=%22Windows%20365%22&locale=en-us",
+
+    # --- Apple, Jamf & Jamf Developer/API ---
+    "https://www.apple.com/newsroom/rss-feed.rss",
+    "https://www.jamf.com/blog/rss/",
+    "https://developer.jamf.com/jamf-pro/changelog.rss",                              # Jamf Developer Changelog
+    "https://macmule.com/feed/",                                                      # Apple/Jamf Enterprise Admin
+
+    # --- Android & Mobile ---
+    "https://developer.android.com/blog/atom.xml",
+    "https://developer.android.com/feeds/androidx-release-notes.xml",
+]
+
+HTML_OUT_FILE = Path("daily_broadsheet.html")
+MAX_ITEMS_PER_FEED = 3
+MAX_TOTAL_ITEMS = 80
+MODEL = "gemini-3.5-flash-lite"
 
     # --- Microsoft Entra, Learn & Release Notes ---
     "https://techcommunity.microsoft.com/t5/s/gxcuf89792/rss/board?board.id=microsoft-entra-blog",
