@@ -30,11 +30,15 @@ jobs:
           GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
         run: python rss_broadsheet.py
 
-      - name: Stage static site files
+            - name: Stage static site files
         run: |
+          rm -rf _site
           mkdir -p _site
           cp daily_broadsheet.html _site/daily_broadsheet.html
           cp daily_broadsheet.html _site/index.html
+          if [ -d articles ]; then
+            cp -r articles _site/articles
+          fi
 
       - name: Upload Pages artifact
         uses: actions/upload-pages-artifact@v5
