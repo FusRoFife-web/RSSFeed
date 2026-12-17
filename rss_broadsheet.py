@@ -59,11 +59,27 @@ FEEDS = [
     "https://macmule.com/feed/",
     "https://developer.android.com/blog/atom.xml",
     "https://developer.android.com/feeds/androidx-release-notes.xml",
+
+    # --- Additional Enterprise, Hardware & Interesting Tech RSS ---
+    "https://www.computerworld.com/feed/",
+    "https://www.siliconrepublic.com/feed",
+    "https://feeds.arstechnica.com/arstechnica/index?format=xml",
+    "https://feeds.feedburner.com/ServeTheHome",
+    "https://www.osnews.com/files/recent.xml",
+    "https://stackoverflow.blog/feed/atom/",
+    "https://rss.slashdot.org/Slashdot/slashdot",
+    "https://feeds.feedburner.com/PowershellMagazine",
 ]
+
+CISA_KEV_JSON_URL = "https://www.cisa.gov/sites/default/files/feeds/known_exploited_vulnerabilities.json"
+HN_TOP_STORIES_URL = "https://hacker-news.firebaseio.com/v0/topstories.json"
+HN_ITEM_URL_TEMPLATE = "https://hacker-news.firebaseio.com/v0/item/{item_id}.json"
 
 HTML_OUT_FILE = Path("daily_broadsheet.html")
 MAX_ITEMS_PER_FEED = 3
-MAX_TOTAL_ITEMS = 80
+MAX_TOTAL_ITEMS = 90
+MAX_KEV_ITEMS = 8
+MAX_HN_ITEMS = 8
 MODEL = "gemini-3.5-flash-lite"
 
 
@@ -95,12 +111,12 @@ class BriefingEdition(BaseModel):
     cards: list[BriefingCard] = Field(default_factory=list)
 
 
-def fetch_feed_text(url: str) -> str:
+def fetch_url_text(url: str) -> str:
     req = Request(
         url,
         headers={
-            "User-Agent": "UKAdminBriefing/2.2 (endpoint-ops-digest; +https://github.com)",
-            "Accept": "application/rss+xml, application/atom+xml, application/xml, text/xml, */*",
+            "User-Agent": "UKAdminBriefing/2.3 (endpoint-ops-digest; +https://github.com)",
+            "Accept": "application/rss+xml, application/atom+xml, application/xml, application/json, text/xml, */*",
         },
     )
     with urlopen(req, timeout=15) as resp:
@@ -113,7 +129,7 @@ def collect_items() -> list[dict]:
         if len(items) >= MAX_TOTAL_ITEMS:
             break
         try:
-            raw_xml = fetch_feed_text(url)
+            raw_xml = fetch_url_text(url)
             parsed = feedparser.parse(raw_xml)
         except Exception as exc:
             print(f"[skip] {url} -> {exc}")
@@ -139,21 +155,100 @@ def collect_items() -> list[dict]:
     return items
 
 
+def collect_cisa_kev(limit: int = MAX_KEV_ITEMS) -> list[dict]:
+    kev_items = []
+    try:
+        payload = json.loads(fetch_url_text(CISA_KEV_JSON_URL))
+        vulns = payload.get("vulnerabilities") or []
+        vulns_sorted = sorted(
+            vulns, key=lambda v: str(v.get("dateAdded") or ""), reverse=True
+        )
+        for v in vulns_sorted[:limit]:
+            cve_id = (v.get("cveID") or "").strip()
+            vendor = (v.get("vendorProject") or "").strip()
+            product = (v.get("product") or "").strip()
+            name = (v.get("vulnerabilityName") or cve_id).strip()
+            desc = (v.get("shortDescription") or "").strip()
+            action = (v.get("requiredAction") or "").strip()
+            due = (v.get("dueDate") or "").strip()
+            added = (v.get("dateAdded") or "").strip()
+            ransomware = (v.get("knownRansomwareCampaignUse") or "").strip()
+            notes_raw = (v.get("notes") or "").strip()
+            link = ""
+            for token in notes_raw.split():
+                if token.startswith(("https://", "http://")):
+                    link = token.rstrip(";,")
+                    break
+            if not link and cve_id:
+                link = f"https://www.cisa.gov/known-exploited-vulnerabilities-catalog"
+
+            summary_parts = [
+                f"{cve_id} ({vendor} {product}): {desc}",
+                f"Required action: {action}" if action else "",
+                f"Due: {due}" if due else "",
+                f"Ransomware use: {ransomware}" if ransomware else "",
+            ]
+            kev_items.append({
+                "source": "CISA KEV",
+                "title": f"{cve_id} — {name}".strip(" —"),
+                "link": link,
+                "published": added,
+                "summary": " | ".join(p for p in summary_parts if p)[:550],
+            })
+        print(f"[ok]   CISA KEV JSON ({len(kev_items)} recent entries)")
+    except Exception as exc:
+        print(f"[skip] CISA KEV JSON -> {exc}")
+    return kev_items
+
+
+def collect_hacker_news(limit: int = MAX_HN_ITEMS) -> list[dict]:
+    hn_items = []
+    try:
+        story_ids = json.loads(fetch_url_text(HN_TOP_STORIES_URL))
+        for story_id in story_ids[: limit * 2]:
+            if len(hn_items) >= limit:
+                break
+            story = json.loads(
+                fetch_url_text(HN_ITEM_URL_TEMPLATE.format(item_id=story_id))
+            )
+            if not story or story.get("type") != "story" or not story.get("title"):
+                continue
+            link = (
+                story.get("url")
+                or f"https://news.ycombinator.com/item?id={story_id}"
+            ).strip()
+            hn_items.append({
+                "source": "Hacker News",
+                "title": story["title"].strip(),
+                "link": link,
+                "published": "",
+                "summary": (
+                    f"HN Score: {story.get('score', 0)} · "
+                    f"Comments: {story.get('descendants', 0)} · "
+                    f"Discussion: https://news.ycombinator.com/item?id={story_id}"
+                )[:550],
+            })
+        print(f"[ok]   Hacker News JSON ({len(hn_items)} stories)")
+    except Exception as exc:
+        print(f"[skip] Hacker News JSON -> {exc}")
+    return hn_items
+
+
 def generate_briefing(items: list[dict], dateline: str) -> BriefingEdition:
     client = genai.Client()
     prompt = f"""You are a senior UK enterprise & public-sector endpoint-management engineer.
 Date: {dateline}
 
-Triage the RSS items below into a structured BriefingEdition JSON object.
+Triage the RSS and JSON feed items below into a structured BriefingEdition JSON object.
 Rules:
-1. Drop duplicates and low-value fluff. Keep the highest-signal technical items.
+1. Drop duplicates and low-value fluff. Keep the highest-signal technical items, operational alerts, and interesting hardware/systems stories.
 2. Assign `priority`:
-   - P1: Active service outages, broken Windows updates, OOBE/Autopilot blockers, exploited vulnerabilities, urgent NCSC/NHS advisories
+   - P1: Active service outages, broken Windows updates, OOBE/Autopilot blockers, actively exploited vulnerabilities (including CISA KEV), urgent UK/NCSC/NHS advisories
    - P2: Confirmed bugs, KB fixes, workarounds, troubleshooting reports
-   - P3: Major updates, Intune/Entra/Apple/Android/UK digital platform changes
-   - P4: Upcoming changes, deprecations, previews, roadmap items
+   - P3: Major updates, Intune/Entra/Apple/Android/UK digital platform changes, notable engineering/hardware releases
+   - P4: Upcoming changes, deprecations, previews, roadmap items, interesting tech/homelab/dev reads
 3. Sort `cards` strictly from P1 down to P4.
-4. Populate `synopsis` (summary + affected builds/versions) and `technical_notes` (extra context from the feed item without inventing facts).
+4. Populate `synopsis` (summary + affected builds/versions/platforms) and `technical_notes` (extra context from the item without inventing facts).
 5. Use exact `url` values from the supplied items. Keep tone dry, factual, and zero-fluff.
 
 Items:
@@ -177,7 +272,7 @@ def safe_url(url: str) -> str:
     return ""
 
 
-def build_inline_manifest_uri(title: str, short_name: str = "UK Ops Brief") -> str:
+def build_inline_manifest_uri(title: str, short_name: str = "UK Ops Brief") -> tuple[str, str]:
     svg_icon = (
         '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 192 192">'
         '<rect width="192" height="192" rx="40" fill="#0f172a"/>'
@@ -185,7 +280,7 @@ def build_inline_manifest_uri(title: str, short_name: str = "UK Ops Brief") -> s
         '<rect x="28" y="76" width="104" height="14" rx="7" fill="#e2e8f0"/>'
         '<rect x="28" y="106" width="120" height="14" rx="7" fill="#94a3b8"/>'
         '<circle cx="144" cy="142" r="14" fill="#f87171"/>'
-        '</svg>'
+        "</svg>"
     )
     svg_b64 = base64.b64encode(svg_icon.encode("utf-8")).decode("ascii")
     icon_uri = f"data:image/svg+xml;base64,{svg_b64}"
@@ -534,6 +629,8 @@ def render_html(edition: BriefingEdition, dateline: str, updated_utc: str) -> st
 
 def main() -> None:
     items = collect_items()
+    items.extend(collect_cisa_kev(MAX_KEV_ITEMS))
+    items.extend(collect_hacker_news(MAX_HN_ITEMS))
     if not items:
         print("No items collected from any feed.")
         return
