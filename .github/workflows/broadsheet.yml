@@ -2,28 +2,40 @@ name: Daily Operational Broadsheet
 
 on:
   schedule:
-    # 07:00 UTC daily (GitHub cron timing can vary under heavy load)
-    - cron: "0 7 * * *"
+    - cron: "7 1 * * *"    # ~01:07 UTC
+    - cron: "13 7 * * *"   # ~07:13 UTC
+    - cron: "19 13 * * *"  # ~13:19 UTC
+    - cron: "25 19 * * *"  # ~19:25 UTC
   workflow_dispatch:
 
 permissions:
   contents: read
+  pages: write
+  id-token: write
+
+concurrency:
+  group: "pages-broadsheet"
+  cancel-in-progress: false
 
 jobs:
   build:
     runs-on: ubuntu-latest
+    timeout-minutes: 35
     steps:
       - name: Checkout repository
-        uses: actions/checkout@v7
+        uses: actions/checkout@v4
 
       - name: Set up Python
-        uses: actions/setup-python@v7
+        uses: actions/setup-python@v5
         with:
           python-version: "3.12"
           cache: "pip"
 
       - name: Install dependencies
         run: pip install -r requirements.txt
+
+      - name: Check Python syntax
+        run: python -m py_compile rss_broadsheet.py
 
       - name: Generate daily_broadsheet.html
         env:
@@ -32,6 +44,10 @@ jobs:
 
       - name: Stage static site files
         run: |
+          if [ ! -f daily_broadsheet.html ]; then
+            echo "daily_broadsheet.html was not generated — check the Generate step log above."
+            exit 1
+          fi
           rm -rf _site
           mkdir -p _site
           cp daily_broadsheet.html _site/daily_broadsheet.html
@@ -39,12 +55,11 @@ jobs:
           if [ -d articles ]; then
             cp -r articles _site/articles
           fi
-
+          ls -la _site
 
       - name: Upload Pages artifact
-        uses: actions/upload-pages-artifact@v5
+        uses: actions/upload-pages-artifact@v3
         with:
-          name: github-pages-${{ github.run_attempt }}
           path: _site/
 
   deploy:
@@ -53,12 +68,7 @@ jobs:
     environment:
       name: github-pages
       url: ${{ steps.deployment.outputs.page_url }}
-    permissions:
-      pages: write
-      id-token: write
     steps:
       - name: Deploy to GitHub Pages
         id: deployment
-        uses: actions/deploy-pages@v5
-        with:
-          artifact_name: github-pages-${{ github.run_attempt }}
+        uses: actions/deploy-pages@v4
