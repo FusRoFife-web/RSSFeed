@@ -184,7 +184,7 @@ def fetch_url_text(url: str, timeout: int = 15) -> str:
     req = Request(
         url,
         headers={
-            "User-Agent": "UKAdminBriefing/2.6 (endpoint-ops-digest; +https://github.com)",
+            "User-Agent": "UKAdminBriefing/2.7 (endpoint-ops-digest; +https://github.com)",
             "Accept": "text/html, application/rss+xml, application/atom+xml, application/xml, application/json, text/xml, */*",
         },
     )
@@ -474,6 +474,7 @@ def shared_theme_styles(manifest_uri: str, icon_uri: str, page_title: str) -> st
       --grid-color: rgba(148, 163, 184, 0.06);
     }}
 
+    /* Style 1: Crisp Ops Console */
     html[data-style="console"] {{
       --body-font: var(--font-sans);
       --head-font: var(--font-mono);
@@ -509,6 +510,7 @@ def shared_theme_styles(manifest_uri: str, icon_uri: str, page_title: str) -> st
       font-size: 0.79rem;
     }}
 
+    /* Style 2: Editorial Broadsheet */
     html[data-style="broadsheet"] {{
       --body-font: var(--font-sans);
       --head-font: var(--font-serif);
@@ -547,6 +549,7 @@ def shared_theme_styles(manifest_uri: str, icon_uri: str, page_title: str) -> st
       padding: 0.55rem 0 0; border-radius: 0;
     }}
 
+    /* Style 3: Modern Tactile Glass */
     html[data-style="glass"] {{
       --body-font: var(--font-sans);
       --head-font: var(--font-sans);
@@ -580,6 +583,78 @@ def shared_theme_styles(manifest_uri: str, icon_uri: str, page_title: str) -> st
       -webkit-backdrop-filter: blur(var(--blur));
     }}
 
+    /* Style 4: Matrix CRT Terminal */
+    html[data-style="matrix"] {{
+      --body-font: var(--font-mono);
+      --head-font: var(--font-mono);
+      --meta-font: var(--font-mono);
+      --bg-base: #020804;
+      --surface: #041208;
+      --surface-alt: #030d06;
+      --header-bg: rgba(2, 10, 5, 0.94);
+      --text: #b9ffca;
+      --muted: #3fb968;
+      --border: rgba(0, 255, 65, 0.26);
+      --accent: #00ff41;
+      --p1: #ff4d4d; --p1-bg: rgba(255, 77, 77, 0.16);
+      --p2: #facc15; --p2-bg: rgba(250, 204, 21, 0.14);
+      --p3: #00ff41; --p3-bg: rgba(0, 255, 65, 0.14);
+      --p4: #3fb968; --p4-bg: rgba(63, 185, 104, 0.14);
+      --shadow: 0 0 18px rgba(0, 255, 65, 0.08);
+      --radius-card: 2px;
+      --radius-ctrl: 2px;
+      --radius-pill: 2px;
+      --card-pad: 0.85rem 0.9rem;
+      --grid-gap: 0.75rem;
+      --blur: 0px;
+    }}
+    html[data-style="matrix"] body {{
+      background-image:
+        radial-gradient(circle at 50% 0%, rgba(0, 255, 65, 0.10), transparent 55%),
+        linear-gradient(to bottom, rgba(0, 255, 65, 0.03) 1px, transparent 1px);
+      background-size: 100% 100%, 100% 4px;
+    }}
+    html[data-style="matrix"] body::after {{
+      content: "";
+      position: fixed;
+      inset: 0;
+      pointer-events: none;
+      z-index: 999;
+      background: repeating-linear-gradient(
+        to bottom,
+        rgba(0, 0, 0, 0) 0px,
+        rgba(0, 0, 0, 0) 2px,
+        rgba(0, 0, 0, 0.16) 3px
+      );
+    }}
+    html[data-style="matrix"] header.hero h1,
+    html[data-style="matrix"] .headline {{
+      color: #00ff41;
+      text-shadow: 0 0 8px rgba(0, 255, 65, 0.35);
+    }}
+    html[data-style="matrix"] header.hero h1 {{
+      text-transform: uppercase;
+      letter-spacing: 0.04em;
+      font-size: clamp(1.15rem, 4vw, 1.55rem);
+    }}
+    html[data-style="matrix"] .brand-eyebrow::before {{
+      content: "SYS:// ";
+    }}
+    html[data-style="matrix"] .style-btn.active,
+    html[data-style="matrix"] .pill.active {{
+      background: #00ff41;
+      border-color: #00ff41;
+      color: #020804;
+      box-shadow: 0 0 10px rgba(0, 255, 65, 0.4);
+    }}
+    html[data-style="matrix"] .action-box {{
+      border-left: 3px solid #00ff41;
+    }}
+    html[data-style="matrix"] .action-text::before {{
+      content: "> ";
+      color: #00ff41;
+    }}
+
     * {{ box-sizing: border-box; -webkit-tap-highlight-color: transparent; }}
     html, body {{
       margin: 0; padding: 0; min-height: 100%;
@@ -609,13 +684,13 @@ def shared_theme_styles(manifest_uri: str, icon_uri: str, page_title: str) -> st
     .hero-sub {{ margin: 0; font-size: 0.86rem; color: var(--muted); }}
     .header-actions {{ display: flex; flex-wrap: wrap; align-items: center; gap: 0.45rem; }}
     .style-switcher {{
-      display: inline-flex; border: 1px solid var(--border); border-radius: var(--radius-ctrl);
+      display: inline-flex; flex-wrap: wrap; border: 1px solid var(--border); border-radius: var(--radius-ctrl);
       background: var(--surface); padding: 2px; gap: 2px;
     }}
     .style-btn {{
-      min-height: 36px; padding: 0 0.65rem; border: none; border-radius: calc(var(--radius-ctrl) - 2px);
+      min-height: 36px; padding: 0 0.6rem; border: none; border-radius: calc(var(--radius-ctrl) - 2px);
       background: transparent; color: var(--muted); font-family: var(--meta-font);
-      font-size: 0.74rem; font-weight: 700; cursor: pointer;
+      font-size: 0.73rem; font-weight: 700; cursor: pointer;
     }}
     .style-btn.active {{ background: var(--accent); color: #ffffff; }}
     .theme-btn, .back-link {{
@@ -718,25 +793,36 @@ def shared_switcher_script() -> str:
       const themeMeta = document.getElementById("theme-color-meta");
       const styleBtns = Array.from(document.querySelectorAll(".style-btn"));
 
+      function syncThemeMeta() {
+        if (!themeMeta) return;
+        if (root.getAttribute("data-style") === "matrix") {
+          themeMeta.setAttribute("content", "#020804");
+        } else if (root.getAttribute("data-theme") === "dark") {
+          themeMeta.setAttribute("content", "#0b0f17");
+        } else {
+          themeMeta.setAttribute("content", "#f4f6f9");
+        }
+      }
+
       function applyStyle(style) {
-        const valid = ["console", "broadsheet", "glass"];
+        const valid = ["console", "broadsheet", "glass", "matrix"];
         const chosen = valid.includes(style) ? style : "console";
         root.setAttribute("data-style", chosen);
         styleBtns.forEach((b) => b.classList.toggle("active", b.dataset.style === chosen));
         localStorage.setItem("uk_briefing_style", chosen);
+        syncThemeMeta();
       }
 
       function applyTheme(theme) {
         if (theme === "dark") {
           root.setAttribute("data-theme", "dark");
           if (themeBtn) themeBtn.textContent = "Light";
-          if (themeMeta) themeMeta.setAttribute("content", "#0b0f17");
         } else {
           root.removeAttribute("data-theme");
           if (themeBtn) themeBtn.textContent = "Dark";
-          if (themeMeta) themeMeta.setAttribute("content", "#f4f6f9");
         }
         localStorage.setItem("uk_briefing_theme", theme);
+        syncThemeMeta();
       }
 
       applyStyle(localStorage.getItem("uk_briefing_style") || "console");
@@ -805,6 +891,7 @@ def render_article_reader_html(
           <button type="button" class="style-btn" data-style="console">Console</button>
           <button type="button" class="style-btn" data-style="broadsheet">Broadsheet</button>
           <button type="button" class="style-btn" data-style="glass">Glass</button>
+          <button type="button" class="style-btn" data-style="matrix">Matrix</button>
         </div>
         <button type="button" id="theme-toggle" class="theme-btn">Light</button>
       </div>
@@ -952,6 +1039,7 @@ def render_html(
           <button type="button" class="style-btn" data-style="console">Console</button>
           <button type="button" class="style-btn" data-style="broadsheet">Broadsheet</button>
           <button type="button" class="style-btn" data-style="glass">Glass</button>
+          <button type="button" class="style-btn" data-style="matrix">Matrix</button>
         </div>
         <button type="button" id="theme-toggle" class="theme-btn">Light</button>
       </div>
