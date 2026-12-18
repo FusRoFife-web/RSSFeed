@@ -3,6 +3,7 @@ import html
 from html.parser import HTMLParser
 import json
 import re
+import time
 from datetime import datetime, timezone
 from pathlib import Path
 from urllib.request import Request, urlopen
@@ -19,11 +20,21 @@ FEEDS = [
     "https://technology.blog.gov.uk/feed/",
     "https://www.cisa.gov/cybersecurity-advisories/all.xml",
 
-    # --- BleepingComputer, Security & Vulnerability Tracking ---
+    # --- Security, Vulnerabilities & Threat Intel ---
     "https://www.bleepingcomputer.com/feed/",
     "https://www.bleepingcomputer.com/forum45.xml",
     "https://api.msrc.microsoft.com/update-guide/rss",
     "https://www.microsoft.com/en-us/security/blog/feed/",
+    "https://krebsonsecurity.com/feed/",
+    "https://feeds.feedburner.com/TheHackersNews",
+    "https://www.debian.org/security/dsa",
+
+    # --- Cloud, Infrastructure, Networking & Linux ---
+    "https://azurecomcdn.azureedge.net/en-us/blog/feed/",
+    "https://aws.amazon.com/blogs/security/feed/",
+    "https://blog.cloudflare.com/rss/",
+    "https://kubernetes.io/feed.xml",
+    "https://www.phoronix.com/rss.php",
 
     # --- Microsoft 365, Windows 365, Outages & Roadmap ---
     "https://status.cloud.microsoft/api/feed/mac",
@@ -44,8 +55,8 @@ FEEDS = [
     "https://4sysops.com/feed/",
 
     # --- Community Early Warning (Outages, OOBE, Intune Bugs) ---
-    "https://www.reddit.com/r/Intune/hot/.rss",
-    "https://www.reddit.com/r/sysadmin/top/.rss?t=day",
+    "https://www.reddit.com/r/Intune/new/.rss",
+    "https://www.reddit.com/r/sysadmin/new/.rss",
 
     # --- Microsoft Entra & Learn Release Notes ---
     "https://techcommunity.microsoft.com/t5/s/gxcuf89792/rss/board?board.id=microsoft-entra-blog",
@@ -62,15 +73,26 @@ FEEDS = [
     "https://developer.android.com/blog/atom.xml",
     "https://developer.android.com/feeds/androidx-release-notes.xml",
 
-    # --- Additional Enterprise, Hardware & Interesting Tech RSS ---
+    # --- Enterprise Tech & General News ---
+    "https://www.theregister.com/headlines.atom",
+    "https://feeds.arstechnica.com/arstechnica/index?format=xml",
+    "https://www.infoworld.com/feed/",
     "https://www.computerworld.com/feed/",
     "https://www.siliconrepublic.com/feed",
-    "https://feeds.arstechnica.com/arstechnica/index?format=xml",
-    "https://feeds.feedburner.com/ServeTheHome",
     "https://www.osnews.com/files/recent.xml",
     "https://stackoverflow.blog/feed/atom/",
     "https://rss.slashdot.org/Slashdot/slashdot",
     "https://feeds.feedburner.com/PowershellMagazine",
+
+    # --- Hardware, GPUs & Silicon Supply Chain ---
+    "https://www.tomshardware.com/feeds/all",
+    "https://videocardz.com/rss-feed",
+    "https://www.techpowerup.com/rss/news",
+    "https://feeds.feedburner.com/ServeTheHome",
+    "https://www.semiaccurate.com/feed/",
+    "https://www.eetimes.com/feed/",
+    "https://semiwiki.com/feed/",
+    "https://wccftech.com/feed/",
 ]
 
 CISA_KEV_JSON_URL = "https://www.cisa.gov/sites/default/files/feeds/known_exploited_vulnerabilities.json"
@@ -79,12 +101,13 @@ HN_ITEM_URL_TEMPLATE = "https://hacker-news.firebaseio.com/v0/item/{item_id}.jso
 
 HTML_OUT_FILE = Path("daily_broadsheet.html")
 ARTICLES_OUT_DIR = Path("articles")
-MAX_ITEMS_PER_FEED = 3
-MAX_TOTAL_ITEMS = 90
-MAX_KEV_ITEMS = 8
-MAX_HN_ITEMS = 8
+MAX_ITEMS_PER_FEED = 2
+MAX_TOTAL_ITEMS = 80
+MAX_KEV_ITEMS = 6
+MAX_HN_ITEMS = 6
 MAX_SCRAPED_ARTICLES = 36
 MODEL = "gemini-3.5-flash-lite"
+RETRY_DELAYS_SEC = (20, 35, 50, 75, 105, 120, 120, 120, 150, 150, 180)
 
 
 class BriefingCard(BaseModel):
@@ -118,7 +141,10 @@ class BriefingEdition(BaseModel):
 class ArticleExtractorParser(HTMLParser):
     """Lightweight stdlib HTML cleaner that extracts readable blocks while skipping nav/chrome."""
 
-    SKIP_TAGS = {"script", "style", "noscript", "svg", "nav", "footer", "header", "aside", "form", "button", "iframe"}
+    SKIP_TAGS = {
+        "script", "style", "noscript", "svg", "nav", "footer", "header",
+        "aside", "form", "button", "iframe",
+    }
     BLOCK_TAGS = {"p", "h1", "h2", "h3", "h4", "li", "blockquote", "pre"}
 
     def __init__(self) -> None:
@@ -158,7 +184,7 @@ def fetch_url_text(url: str, timeout: int = 15) -> str:
     req = Request(
         url,
         headers={
-            "User-Agent": "UKAdminBriefing/2.5 (endpoint-ops-digest; +https://github.com)",
+            "User-Agent": "UKAdminBriefing/2.6 (endpoint-ops-digest; +https://github.com)",
             "Accept": "text/html, application/rss+xml, application/atom+xml, application/xml, application/json, text/xml, */*",
         },
     )
@@ -297,15 +323,38 @@ Rules:
 Items:
 {json.dumps(items, indent=2)}
 """
-    response = client.models.generate_content(
-        model=MODEL,
-        contents=prompt,
-        config={
-            "response_mime_type": "application/json",
-            "response_schema": BriefingEdition,
-        },
-    )
-    return BriefingEdition.model_validate_json(response.text)
+    last_exc: Exception | None = None
+    total_tries = len(RETRY_DELAYS_SEC) + 1
+
+    for attempt in range(1, total_tries + 1):
+        try:
+            response = client.models.generate_content(
+                model=MODEL,
+                contents=prompt,
+                config={
+                    "response_mime_type": "application/json",
+                    "response_schema": BriefingEdition,
+                },
+            )
+            return BriefingEdition.model_validate_json(response.text)
+        except Exception as exc:
+            last_exc = exc
+            msg = str(exc)
+            retryable = any(
+                token in msg
+                for token in (
+                    "503", "429", "500", "504",
+                    "UNAVAILABLE", "RESOURCE_EXHAUSTED", "overloaded",
+                )
+            )
+            if not retryable or attempt == total_tries:
+                break
+            sleep_for = RETRY_DELAYS_SEC[attempt - 1]
+            print(f"[stall] attempt {attempt}/{total_tries} busy — waiting {sleep_for}s...")
+            time.sleep(sleep_for)
+
+    assert last_exc is not None
+    raise last_exc
 
 
 def safe_url(url: str) -> str:
@@ -321,7 +370,6 @@ def extract_article_blocks(url: str) -> list[tuple[str, str]]:
     raw_html = fetch_url_text(url, timeout=10)
     parser = ArticleExtractorParser()
     parser.feed(raw_html)
-    # Deduplicate consecutive identical blocks and cap length for fast mobile pages
     seen = set()
     clean_blocks: list[tuple[str, str]] = []
     for tag, text in parser.blocks:
