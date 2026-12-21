@@ -28,6 +28,7 @@ FEEDS = [
     "https://krebsonsecurity.com/feed/",
     "https://feeds.feedburner.com/TheHackersNews",
     "https://www.debian.org/security/dsa",
+    "https://cybersecuritynews.com/feed/",
 
     # --- Cloud, Infrastructure, Networking & Linux ---
     "https://azurecomcdn.azureedge.net/en-us/blog/feed/",
@@ -94,6 +95,7 @@ FEEDS = [
     "https://semiwiki.com/feed/",
     "https://wccftech.com/feed/",
 ]
+
 
 CISA_KEV_JSON_URL = "https://www.cisa.gov/sites/default/files/feeds/known_exploited_vulnerabilities.json"
 HN_TOP_STORIES_URL = "https://hacker-news.firebaseio.com/v0/topstories.json"
