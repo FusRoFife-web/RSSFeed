@@ -16,7 +16,6 @@ https://www.debian.org/security/dsa
 https://cybersecuritynews.com/feed/
 
 # --- Cloud, Infrastructure, Networking & Linux ---
-https://azurecomcdn.azureedge.net/en-us/blog/feed/
 https://aws.amazon.com/blogs/security/feed/
 https://blog.cloudflare.com/rss/
 https://kubernetes.io/feed.xml
@@ -25,9 +24,8 @@ https://www.phoronix.com/rss.php
 # --- Microsoft 365, Windows 365, Outages & Roadmap ---
 https://status.cloud.microsoft/api/feed/mac
 https://www.microsoft.com/releasecommunications/api/v2/m365/rss/
-https://www.microsoft.com/en-us/microsoft-365/RoadmapFeatureRSS
 https://www.microsoft.com/releasecommunications/api/v2/azure/rss
-https://techcommunity.microsoft.com/gxcuf89792/rss/board?board.id=Microsoft-Security-Baselines
+https://techcommunity.microsoft.com/t5/s/gxcuf89792/rss/board?board.id=Microsoft-Security-Baselines
 
 # --- Windows Update, Autopilot, OOBE & Endpoint Specialists ---
 https://www.windowslatest.com/feed/
@@ -40,9 +38,9 @@ https://garytown.com/feed/
 https://adamtheautomator.com/feed/
 https://4sysops.com/feed/
 
-# --- Community Early Warning (Outages, OOBE, Intune Bugs) ---
-https://www.reddit.com/r/Intune/new/.rss
-https://www.reddit.com/r/sysadmin/new/.rss
+# --- Community Early Warning (often 404/429 on GitHub runners) ---
+# https://www.reddit.com/r/Intune/new/.rss
+# https://www.reddit.com/r/sysadmin/new/.rss
 
 # --- Microsoft Entra & Learn Release Notes ---
 https://techcommunity.microsoft.com/t5/s/gxcuf89792/rss/board?board.id=microsoft-entra-blog
@@ -55,7 +53,7 @@ https://learn.microsoft.com/api/search/rss?search=%22Windows%20365%22&locale=en-
 https://www.apple.com/newsroom/rss-feed.rss
 https://www.jamf.com/blog/rss/
 https://developer.jamf.com/jamf-pro/changelog.rss
-https://macmule.com/feed/
+# https://macmule.com/feed/
 https://developer.android.com/blog/atom.xml
 https://developer.android.com/feeds/androidx-release-notes.xml
 
