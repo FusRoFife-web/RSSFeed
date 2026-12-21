@@ -1,0 +1,81 @@
+# --- UK National Security, Public Sector & Cyber Advisories ---
+https://www.ncsc.gov.uk/api/1/services/v1/all-rss-feed.xml
+https://digital.nhs.uk/feed/cyber-alerts-feed.xml
+https://gds.blog.gov.uk/feed/
+https://technology.blog.gov.uk/feed/
+https://www.cisa.gov/cybersecurity-advisories/all.xml
+
+# --- Security, Vulnerabilities & Threat Intel ---
+https://www.bleepingcomputer.com/feed/
+https://www.bleepingcomputer.com/forum45.xml
+https://api.msrc.microsoft.com/update-guide/rss
+https://www.microsoft.com/en-us/security/blog/feed/
+https://krebsonsecurity.com/feed/
+https://feeds.feedburner.com/TheHackersNews
+https://www.debian.org/security/dsa
+https://cybersecuritynews.com/feed/
+
+# --- Cloud, Infrastructure, Networking & Linux ---
+https://azurecomcdn.azureedge.net/en-us/blog/feed/
+https://aws.amazon.com/blogs/security/feed/
+https://blog.cloudflare.com/rss/
+https://kubernetes.io/feed.xml
+https://www.phoronix.com/rss.php
+
+# --- Microsoft 365, Windows 365, Outages & Roadmap ---
+https://status.cloud.microsoft/api/feed/mac
+https://www.microsoft.com/releasecommunications/api/v2/m365/rss/
+https://www.microsoft.com/en-us/microsoft-365/RoadmapFeatureRSS
+https://www.microsoft.com/releasecommunications/api/v2/azure/rss
+https://techcommunity.microsoft.com/gxcuf89792/rss/board?board.id=Microsoft-Security-Baselines
+
+# --- Windows Update, Autopilot, OOBE & Endpoint Specialists ---
+https://www.windowslatest.com/feed/
+https://patchmypc.com/blog/feed/
+https://call4cloud.nl/feed/
+https://oofhours.com/feed/
+https://petervanderwoude.nl/feed/
+https://deploymentresearch.com/feed/
+https://garytown.com/feed/
+https://adamtheautomator.com/feed/
+https://4sysops.com/feed/
+
+# --- Community Early Warning (Outages, OOBE, Intune Bugs) ---
+https://www.reddit.com/r/Intune/new/.rss
+https://www.reddit.com/r/sysadmin/new/.rss
+
+# --- Microsoft Entra & Learn Release Notes ---
+https://techcommunity.microsoft.com/t5/s/gxcuf89792/rss/board?board.id=microsoft-entra-blog
+https://entra.news/feed
+https://learn.microsoft.com/api/search/rss?search=%22Windows%2011%22%20%22known%20issues%22&locale=en-us
+https://learn.microsoft.com/api/search/rss?search=%22Microsoft%20Intune%22%20%22what%27s%20new%22&locale=en-us
+https://learn.microsoft.com/api/search/rss?search=%22Windows%20365%22&locale=en-us
+
+# --- Apple, Jamf & Android ---
+https://www.apple.com/newsroom/rss-feed.rss
+https://www.jamf.com/blog/rss/
+https://developer.jamf.com/jamf-pro/changelog.rss
+https://macmule.com/feed/
+https://developer.android.com/blog/atom.xml
+https://developer.android.com/feeds/androidx-release-notes.xml
+
+# --- Enterprise Tech & General News ---
+https://www.theregister.com/headlines.atom
+https://feeds.arstechnica.com/arstechnica/index?format=xml
+https://www.infoworld.com/feed/
+https://www.computerworld.com/feed/
+https://www.siliconrepublic.com/feed
+https://www.osnews.com/files/recent.xml
+https://stackoverflow.blog/feed/atom/
+https://rss.slashdot.org/Slashdot/slashdot
+https://feeds.feedburner.com/PowershellMagazine
+
+# --- Hardware, GPUs & Silicon Supply Chain ---
+https://www.tomshardware.com/feeds/all
+https://videocardz.com/rss-feed
+https://www.techpowerup.com/rss/news
+https://feeds.feedburner.com/ServeTheHome
+https://www.semiaccurate.com/feed/
+https://www.eetimes.com/feed/
+https://semiwiki.com/feed/
+https://wccftech.com/feed/
