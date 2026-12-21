@@ -17,13 +17,11 @@ FEEDS_TXT_FILE = Path("feeds.txt")
 GITHUB_FEEDS_EDIT_URL = os.getenv("GITHUB_FEEDS_EDIT_URL", "").strip()
 
 FALLBACK_FEEDS = [
-    # --- UK National Security, Public Sector & Cyber Advisories ---
     "https://www.ncsc.gov.uk/api/1/services/v1/all-rss-feed.xml",
     "https://digital.nhs.uk/feed/cyber-alerts-feed.xml",
     "https://gds.blog.gov.uk/feed/",
     "https://technology.blog.gov.uk/feed/",
     "https://www.cisa.gov/cybersecurity-advisories/all.xml",
-    # --- Security, Vulnerabilities & Threat Intel ---
     "https://www.bleepingcomputer.com/feed/",
     "https://www.bleepingcomputer.com/forum45.xml",
     "https://api.msrc.microsoft.com/update-guide/rss",
@@ -32,19 +30,14 @@ FALLBACK_FEEDS = [
     "https://feeds.feedburner.com/TheHackersNews",
     "https://www.debian.org/security/dsa",
     "https://cybersecuritynews.com/feed/",
-    # --- Cloud, Infrastructure, Networking & Linux ---
-    "https://azurecomcdn.azureedge.net/en-us/blog/feed/",
     "https://aws.amazon.com/blogs/security/feed/",
     "https://blog.cloudflare.com/rss/",
     "https://kubernetes.io/feed.xml",
     "https://www.phoronix.com/rss.php",
-    # --- Microsoft 365, Windows 365, Outages & Roadmap ---
     "https://status.cloud.microsoft/api/feed/mac",
     "https://www.microsoft.com/releasecommunications/api/v2/m365/rss/",
-    "https://www.microsoft.com/en-us/microsoft-365/RoadmapFeatureRSS",
     "https://www.microsoft.com/releasecommunications/api/v2/azure/rss",
-    "https://techcommunity.microsoft.com/gxcuf89792/rss/board?board.id=Microsoft-Security-Baselines",
-    # --- Windows Update, Autopilot, OOBE & Endpoint Specialists ---
+    "https://techcommunity.microsoft.com/t5/s/gxcuf89792/rss/board?board.id=Microsoft-Security-Baselines",
     "https://www.windowslatest.com/feed/",
     "https://patchmypc.com/blog/feed/",
     "https://call4cloud.nl/feed/",
@@ -54,23 +47,16 @@ FALLBACK_FEEDS = [
     "https://garytown.com/feed/",
     "https://adamtheautomator.com/feed/",
     "https://4sysops.com/feed/",
-    # --- Community Early Warning (Outages, OOBE, Intune Bugs) ---
-    "https://www.reddit.com/r/Intune/new/.rss",
-    "https://www.reddit.com/r/sysadmin/new/.rss",
-    # --- Microsoft Entra & Learn Release Notes ---
     "https://techcommunity.microsoft.com/t5/s/gxcuf89792/rss/board?board.id=microsoft-entra-blog",
     "https://entra.news/feed",
     "https://learn.microsoft.com/api/search/rss?search=%22Windows%2011%22%20%22known%20issues%22&locale=en-us",
     "https://learn.microsoft.com/api/search/rss?search=%22Microsoft%20Intune%22%20%22what%27s%20new%22&locale=en-us",
     "https://learn.microsoft.com/api/search/rss?search=%22Windows%20365%22&locale=en-us",
-    # --- Apple, Jamf & Android ---
     "https://www.apple.com/newsroom/rss-feed.rss",
     "https://www.jamf.com/blog/rss/",
     "https://developer.jamf.com/jamf-pro/changelog.rss",
-    "https://macmule.com/feed/",
     "https://developer.android.com/blog/atom.xml",
     "https://developer.android.com/feeds/androidx-release-notes.xml",
-    # --- Enterprise Tech & General News ---
     "https://www.theregister.com/headlines.atom",
     "https://feeds.arstechnica.com/arstechnica/index?format=xml",
     "https://www.infoworld.com/feed/",
@@ -80,7 +66,6 @@ FALLBACK_FEEDS = [
     "https://stackoverflow.blog/feed/atom/",
     "https://rss.slashdot.org/Slashdot/slashdot",
     "https://feeds.feedburner.com/PowershellMagazine",
-    # --- Hardware, GPUs & Silicon Supply Chain ---
     "https://www.tomshardware.com/feeds/all",
     "https://videocardz.com/rss-feed",
     "https://www.techpowerup.com/rss/news",
@@ -97,13 +82,15 @@ HN_ITEM_URL_TEMPLATE = "https://hacker-news.firebaseio.com/v0/item/{item_id}.jso
 
 HTML_OUT_FILE = Path("daily_broadsheet.html")
 ARTICLES_OUT_DIR = Path("articles")
-MAX_ITEMS_PER_FEED = 2
-MAX_TOTAL_ITEMS = 80
+MAX_ITEMS_PER_FEED = 3
+MAX_TOTAL_ITEMS = 240
 MAX_KEV_ITEMS = 6
 MAX_HN_ITEMS = 6
-MAX_SCRAPED_ARTICLES = 36
+MAX_SCRAPED_ARTICLES = 80
+GEMINI_BATCH_SIZE = 28
+GEMINI_BATCH_PAUSE_SEC = 18
 MODEL = "gemini-3.5-flash-lite"
-RETRY_DELAYS_SEC = (20, 35, 50, 75, 105, 120, 120, 120, 150, 150, 180)
+RETRY_DELAYS_SEC = (30, 60, 90, 120, 150, 180, 180, 240, 240, 300, 300, 300)
 
 
 class BriefingCard(BaseModel):
@@ -198,7 +185,7 @@ def fetch_url_text(url: str, timeout: int = 15) -> str:
     req = Request(
         url,
         headers={
-            "User-Agent": "UKAdminBriefing/2.8 (endpoint-ops-digest; +https://github.com)",
+            "User-Agent": "UKAdminBriefing/2.9 (endpoint-ops-digest; +https://github.com)",
             "Accept": "text/html, application/rss+xml, application/atom+xml, application/xml, application/json, text/xml, */*",
         },
     )
@@ -207,10 +194,8 @@ def fetch_url_text(url: str, timeout: int = 15) -> str:
 
 
 def collect_items(feeds: list[str]) -> list[dict]:
-    items = []
+    per_feed_buckets: list[list[dict]] = []
     for url in feeds:
-        if len(items) >= MAX_TOTAL_ITEMS:
-            break
         try:
             raw_xml = fetch_url_text(url)
             parsed = feedparser.parse(raw_xml)
@@ -225,16 +210,27 @@ def collect_items(feeds: list[str]) -> list[dict]:
             continue
 
         print(f"[ok]   {source_title} ({len(entries)} entries)")
+        bucket = []
         for entry in entries[:MAX_ITEMS_PER_FEED]:
-            if len(items) >= MAX_TOTAL_ITEMS:
-                break
-            items.append({
+            bucket.append({
                 "source": source_title,
                 "title": (entry.get("title") or "Untitled").strip(),
                 "link": (entry.get("link") or "").strip(),
                 "published": (entry.get("published") or entry.get("updated") or "").strip(),
                 "summary": (entry.get("summary") or entry.get("description") or "").strip()[:550],
             })
+        per_feed_buckets.append(bucket)
+
+    # Round-robin across feeds so lower-section sources still get sampled before MAX_TOTAL_ITEMS
+    items: list[dict] = []
+    for depth in range(MAX_ITEMS_PER_FEED):
+        for bucket in per_feed_buckets:
+            if len(items) >= MAX_TOTAL_ITEMS:
+                break
+            if depth < len(bucket):
+                items.append(bucket[depth])
+        if len(items) >= MAX_TOTAL_ITEMS:
+            break
     return items
 
 
@@ -317,25 +313,23 @@ def collect_hacker_news(limit: int = MAX_HN_ITEMS) -> list[dict]:
     return hn_items
 
 
-def generate_briefing(items: list[dict], dateline: str) -> BriefingEdition:
-    client = genai.Client()
+def _generate_batch(client: genai.Client, batch: list[dict], dateline: str) -> list[BriefingCard]:
     prompt = f"""You are a senior UK enterprise & public-sector endpoint-management engineer.
 Date: {dateline}
 
-Triage the RSS and JSON feed items below into a structured BriefingEdition JSON object.
+Convert the RSS and JSON feed items below into BriefingCard objects.
 Rules:
-1. Drop duplicates and low-value fluff. Keep the highest-signal technical items, operational alerts, and interesting hardware/systems stories.
-2. Assign `priority`:
+1. Keep ALL distinct, non-duplicate technical items, outages, CVEs, KBs, MDM/Entra/Apple/Android updates, and hardware stories in this batch. Do NOT over-prune to a tiny summary.
+2. Merge exact duplicates only.
+3. Assign `priority`:
    - P1: Active service outages, broken Windows updates, OOBE/Autopilot blockers, actively exploited vulnerabilities (including CISA KEV), urgent UK/NCSC/NHS advisories
    - P2: Confirmed bugs, KB fixes, workarounds, troubleshooting reports
    - P3: Major updates, Intune/Entra/Apple/Android/UK digital platform changes, notable engineering/hardware releases
    - P4: Upcoming changes, deprecations, previews, roadmap items, interesting tech/homelab/dev reads
-3. Sort `cards` strictly from P1 down to P4.
-4. Populate `synopsis` (summary + affected builds/versions/platforms) and `technical_notes` (extra context from the item without inventing facts).
-5. Use exact `url` values from the supplied items. Keep tone dry, factual, and zero-fluff.
+4. Populate `synopsis`, `technical_notes`, and `action` using exact `url` values from the input items. Keep tone dry, factual, and zero-fluff.
 
 Items:
-{json.dumps(items, indent=2)}
+{json.dumps(batch, indent=2)}
 """
     last_exc: Exception | None = None
     total_tries = len(RETRY_DELAYS_SEC) + 1
@@ -350,7 +344,8 @@ Items:
                     "response_schema": BriefingEdition,
                 },
             )
-            return BriefingEdition.model_validate_json(response.text)
+            edition = BriefingEdition.model_validate_json(response.text)
+            return edition.cards
         except Exception as exc:
             last_exc = exc
             msg = str(exc)
@@ -369,6 +364,29 @@ Items:
 
     assert last_exc is not None
     raise last_exc
+
+
+def generate_briefing(items: list[dict], dateline: str) -> BriefingEdition:
+    client = genai.Client()
+    all_cards: list[BriefingCard] = []
+    seen_keys: set[str] = set()
+
+    total_batches = (len(items) + GEMINI_BATCH_SIZE - 1) // GEMINI_BATCH_SIZE
+    for i in range(0, len(items), GEMINI_BATCH_SIZE):
+        batch = items[i : i + GEMINI_BATCH_SIZE]
+        batch_num = (i // GEMINI_BATCH_SIZE) + 1
+        print(f"[batch {batch_num}/{total_batches}] Sending {len(batch)} items to {MODEL}...")
+        cards = _generate_batch(client, batch, dateline)
+        for card in cards:
+            key = (card.url or card.headline).strip().lower()
+            if key and key not in seen_keys:
+                seen_keys.add(key)
+                all_cards.append(card)
+        if i + GEMINI_BATCH_SIZE < len(items):
+            print(f"[pace] waiting {GEMINI_BATCH_PAUSE_SEC}s before next batch...")
+            time.sleep(GEMINI_BATCH_PAUSE_SEC)
+
+    return BriefingEdition(cards=all_cards)
 
 
 def safe_url(url: str) -> str:
@@ -956,7 +974,6 @@ def shared_switcher_script() -> str:
         });
       }
 
-      // Hidden Feed Lab (local test + feeds.txt export)
       const STORAGE_KEY = "uk_briefing_local_feeds_v1";
       const modal = document.getElementById("feed-modal");
       const eyebrow = document.querySelector(".brand-eyebrow");
@@ -1366,7 +1383,7 @@ def main() -> None:
     now_utc = datetime.now(timezone.utc)
     dateline = now_utc.strftime("%A, %d %B %Y")
     updated_utc = now_utc.strftime("%H:%M UTC")
-    print(f"Sending {len(items)} items to {MODEL}...")
+    print(f"Sending {len(items)} items to {MODEL} in batches of {GEMINI_BATCH_SIZE}...")
     try:
         edition = generate_briefing(items, dateline)
     except Exception as exc:
