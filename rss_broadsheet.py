@@ -82,15 +82,19 @@ HN_ITEM_URL_TEMPLATE = "https://hacker-news.firebaseio.com/v0/item/{item_id}.jso
 
 HTML_OUT_FILE = Path("daily_broadsheet.html")
 ARTICLES_OUT_DIR = Path("articles")
-MAX_ITEMS_PER_FEED = 3
-MAX_TOTAL_ITEMS = 240
+MAX_ITEMS_PER_FEED = 2
+MAX_TOTAL_ITEMS = 120
 MAX_KEV_ITEMS = 6
 MAX_HN_ITEMS = 6
-MAX_SCRAPED_ARTICLES = 80
-GEMINI_BATCH_SIZE = 28
-GEMINI_BATCH_PAUSE_SEC = 18
+MAX_SCRAPED_ARTICLES = 30
+GEMINI_BATCH_SIZE = 40
+GEMINI_BATCH_PAUSE_SEC = 10
 MODEL = "gemini-3.5-flash-lite"
-RETRY_DELAYS_SEC = (30, 60, 90, 120, 150, 180, 180, 240, 240, 300, 300, 300)
+RETRY_DELAYS_SEC = (15, 30, 45, 60)
+
+
+def log(msg: str) -> None:
+    print(msg, flush=True)
 
 
 class BriefingCard(BaseModel):
@@ -181,11 +185,11 @@ def load_feeds_txt(path: Path = FEEDS_TXT_FILE) -> tuple[list[str], str]:
     return (urls or list(FALLBACK_FEEDS)), raw
 
 
-def fetch_url_text(url: str, timeout: int = 15) -> str:
+def fetch_url_text(url: str, timeout: int = 12) -> str:
     req = Request(
         url,
         headers={
-            "User-Agent": "UKAdminBriefing/2.9 (endpoint-ops-digest; +https://github.com)",
+            "User-Agent": "UKAdminBriefing/3.0 (endpoint-ops-digest; +https://github.com)",
             "Accept": "text/html, application/rss+xml, application/atom+xml, application/xml, application/json, text/xml, */*",
         },
     )
@@ -200,16 +204,16 @@ def collect_items(feeds: list[str]) -> list[dict]:
             raw_xml = fetch_url_text(url)
             parsed = feedparser.parse(raw_xml)
         except Exception as exc:
-            print(f"[skip] {url} -> {exc}")
+            log(f"[skip] {url} -> {exc}")
             continue
 
         entries = getattr(parsed, "entries", []) or []
         source_title = (parsed.feed.get("title") or url).strip()
         if not entries:
-            print(f"[skip] {url} -> no RSS/Atom entries found")
+            log(f"[skip] {url} -> no RSS/Atom entries found")
             continue
 
-        print(f"[ok]   {source_title} ({len(entries)} entries)")
+        log(f"[ok]   {source_title} ({len(entries)} entries)")
         bucket = []
         for entry in entries[:MAX_ITEMS_PER_FEED]:
             bucket.append({
@@ -274,9 +278,9 @@ def collect_cisa_kev(limit: int = MAX_KEV_ITEMS) -> list[dict]:
                 "published": added,
                 "summary": " | ".join(p for p in summary_parts if p)[:550],
             })
-        print(f"[ok]   CISA KEV JSON ({len(kev_items)} recent entries)")
+        log(f"[ok]   CISA KEV JSON ({len(kev_items)} recent entries)")
     except Exception as exc:
-        print(f"[skip] CISA KEV JSON -> {exc}")
+        log(f"[skip] CISA KEV JSON -> {exc}")
     return kev_items
 
 
@@ -307,9 +311,9 @@ def collect_hacker_news(limit: int = MAX_HN_ITEMS) -> list[dict]:
                     f"Discussion: https://news.ycombinator.com/item?id={story_id}"
                 )[:550],
             })
-        print(f"[ok]   Hacker News JSON ({len(hn_items)} stories)")
+        log(f"[ok]   Hacker News JSON ({len(hn_items)} stories)")
     except Exception as exc:
-        print(f"[skip] Hacker News JSON -> {exc}")
+        log(f"[skip] Hacker News JSON -> {exc}")
     return hn_items
 
 
@@ -359,7 +363,7 @@ Items:
             if not retryable or attempt == total_tries:
                 break
             sleep_for = RETRY_DELAYS_SEC[attempt - 1]
-            print(f"[stall] attempt {attempt}/{total_tries} busy — waiting {sleep_for}s...")
+            log(f"[stall] attempt {attempt}/{total_tries} busy — waiting {sleep_for}s...")
             time.sleep(sleep_for)
 
     assert last_exc is not None
@@ -375,15 +379,16 @@ def generate_briefing(items: list[dict], dateline: str) -> BriefingEdition:
     for i in range(0, len(items), GEMINI_BATCH_SIZE):
         batch = items[i : i + GEMINI_BATCH_SIZE]
         batch_num = (i // GEMINI_BATCH_SIZE) + 1
-        print(f"[batch {batch_num}/{total_batches}] Sending {len(batch)} items to {MODEL}...")
+        log(f"[batch {batch_num}/{total_batches}] Sending {len(batch)} items to {MODEL}...")
         cards = _generate_batch(client, batch, dateline)
+        log(f"[batch {batch_num}/{total_batches}] Received {len(cards)} cards.")
         for card in cards:
             key = (card.url or card.headline).strip().lower()
             if key and key not in seen_keys:
                 seen_keys.add(key)
                 all_cards.append(card)
         if i + GEMINI_BATCH_SIZE < len(items):
-            print(f"[pace] waiting {GEMINI_BATCH_PAUSE_SEC}s before next batch...")
+            log(f"[pace] waiting {GEMINI_BATCH_PAUSE_SEC}s before next batch...")
             time.sleep(GEMINI_BATCH_PAUSE_SEC)
 
     return BriefingEdition(cards=all_cards)
@@ -399,7 +404,7 @@ def safe_url(url: str) -> str:
 def extract_article_blocks(url: str) -> list[tuple[str, str]]:
     if not url.startswith(("https://", "http://")):
         return []
-    raw_html = fetch_url_text(url, timeout=10)
+    raw_html = fetch_url_text(url, timeout=8)
     parser = ArticleExtractorParser()
     parser.feed(raw_html)
     seen = set()
@@ -516,7 +521,6 @@ def shared_theme_styles(
       --grid-color: rgba(148, 163, 184, 0.06);
     }}
 
-    /* Easy Reading Mode (low-glare morning/late-night comfort) */
     html[data-reading="true"] {{
       --shell-max: 760px;
       --body-size: 1.06rem;
@@ -558,7 +562,6 @@ def shared_theme_styles(
       gap: 0.85rem !important;
     }}
 
-    /* Style 1: Crisp Ops Console */
     html[data-style="console"] {{
       --body-font: var(--font-sans);
       --head-font: var(--font-mono);
@@ -594,7 +597,6 @@ def shared_theme_styles(
       font-size: 0.79rem;
     }}
 
-    /* Style 2: Editorial Broadsheet */
     html[data-style="broadsheet"] {{
       --body-font: var(--font-sans);
       --head-font: var(--font-serif);
@@ -633,7 +635,6 @@ def shared_theme_styles(
       padding: 0.55rem 0 0; border-radius: 0;
     }}
 
-    /* Style 3: Modern Tactile Glass */
     html[data-style="glass"] {{
       --body-font: var(--font-sans);
       --head-font: var(--font-sans);
@@ -667,7 +668,6 @@ def shared_theme_styles(
       -webkit-backdrop-filter: blur(var(--blur));
     }}
 
-    /* Style 4: Matrix CRT Terminal */
     html[data-style="matrix"] {{
       --body-font: var(--font-mono);
       --head-font: var(--font-mono);
@@ -1190,7 +1190,7 @@ def build_article_pages(
             try:
                 blocks = extract_article_blocks(c.url)
             except Exception as exc:
-                print(f"[reader-skip] {c.url} -> {exc}")
+                log(f"[reader-skip] {c.url} -> {exc}")
 
         page_html = render_article_reader_html(
             c, prio, cat, rel_path, blocks, dateline, feeds_txt_raw
@@ -1198,7 +1198,7 @@ def build_article_pages(
         (ARTICLES_OUT_DIR / f"item-{idx + 1:02d}.html").write_text(page_html, encoding="utf-8")
         links_by_idx[idx] = rel_path
 
-    print(f"[ok]   Built {len(links_by_idx)} in-site reader pages ({fetched_count} URLs fetched).")
+    log(f"[ok]   Built {len(links_by_idx)} in-site reader pages ({fetched_count} URLs fetched).")
     return links_by_idx
 
 
@@ -1377,19 +1377,19 @@ def main() -> None:
     items.extend(collect_cisa_kev(MAX_KEV_ITEMS))
     items.extend(collect_hacker_news(MAX_HN_ITEMS))
     if not items:
-        print("No items collected from any feed.")
+        log("No items collected from any feed.")
         return
 
     now_utc = datetime.now(timezone.utc)
     dateline = now_utc.strftime("%A, %d %B %Y")
     updated_utc = now_utc.strftime("%H:%M UTC")
-    print(f"Sending {len(items)} items to {MODEL} in batches of {GEMINI_BATCH_SIZE}...")
+    log(f"Sending {len(items)} items to {MODEL} in batches of {GEMINI_BATCH_SIZE}...")
     try:
         edition = generate_briefing(items, dateline)
     except Exception as exc:
-        print(f"[error] Gemini briefing failed: {exc}")
+        log(f"[error] Gemini briefing failed: {exc}")
         if HTML_OUT_FILE.exists():
-            print("Keeping existing daily_broadsheet.html intact.")
+            log("Keeping existing daily_broadsheet.html intact.")
         return
 
     priority_order = {"P1": 0, "P2": 1, "P3": 2, "P4": 3}
@@ -1401,7 +1401,7 @@ def main() -> None:
         edition, sorted_cards, reader_links, dateline, updated_utc, feeds_txt_raw
     )
     HTML_OUT_FILE.write_text(html_page, encoding="utf-8")
-    print(f"Done! Wrote {HTML_OUT_FILE.resolve()} with {len(sorted_cards)} cards.")
+    log(f"Done! Wrote {HTML_OUT_FILE.resolve()} with {len(sorted_cards)} cards.")
 
 
 if __name__ == "__main__":
