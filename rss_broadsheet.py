@@ -2,6 +2,7 @@ import base64
 import html
 from html.parser import HTMLParser
 import json
+import os
 import re
 import time
 from datetime import datetime, timezone
@@ -12,14 +13,16 @@ import feedparser
 from google import genai
 from pydantic import BaseModel, Field
 
-FEEDS = [
+FEEDS_TXT_FILE = Path("feeds.txt")
+GITHUB_FEEDS_EDIT_URL = os.getenv("GITHUB_FEEDS_EDIT_URL", "").strip()
+
+FALLBACK_FEEDS = [
     # --- UK National Security, Public Sector & Cyber Advisories ---
     "https://www.ncsc.gov.uk/api/1/services/v1/all-rss-feed.xml",
     "https://digital.nhs.uk/feed/cyber-alerts-feed.xml",
     "https://gds.blog.gov.uk/feed/",
     "https://technology.blog.gov.uk/feed/",
     "https://www.cisa.gov/cybersecurity-advisories/all.xml",
-
     # --- Security, Vulnerabilities & Threat Intel ---
     "https://www.bleepingcomputer.com/feed/",
     "https://www.bleepingcomputer.com/forum45.xml",
@@ -29,21 +32,18 @@ FEEDS = [
     "https://feeds.feedburner.com/TheHackersNews",
     "https://www.debian.org/security/dsa",
     "https://cybersecuritynews.com/feed/",
-
     # --- Cloud, Infrastructure, Networking & Linux ---
     "https://azurecomcdn.azureedge.net/en-us/blog/feed/",
     "https://aws.amazon.com/blogs/security/feed/",
     "https://blog.cloudflare.com/rss/",
     "https://kubernetes.io/feed.xml",
     "https://www.phoronix.com/rss.php",
-
     # --- Microsoft 365, Windows 365, Outages & Roadmap ---
     "https://status.cloud.microsoft/api/feed/mac",
     "https://www.microsoft.com/releasecommunications/api/v2/m365/rss/",
     "https://www.microsoft.com/en-us/microsoft-365/RoadmapFeatureRSS",
     "https://www.microsoft.com/releasecommunications/api/v2/azure/rss",
     "https://techcommunity.microsoft.com/gxcuf89792/rss/board?board.id=Microsoft-Security-Baselines",
-
     # --- Windows Update, Autopilot, OOBE & Endpoint Specialists ---
     "https://www.windowslatest.com/feed/",
     "https://patchmypc.com/blog/feed/",
@@ -54,18 +54,15 @@ FEEDS = [
     "https://garytown.com/feed/",
     "https://adamtheautomator.com/feed/",
     "https://4sysops.com/feed/",
-
     # --- Community Early Warning (Outages, OOBE, Intune Bugs) ---
     "https://www.reddit.com/r/Intune/new/.rss",
     "https://www.reddit.com/r/sysadmin/new/.rss",
-
     # --- Microsoft Entra & Learn Release Notes ---
     "https://techcommunity.microsoft.com/t5/s/gxcuf89792/rss/board?board.id=microsoft-entra-blog",
     "https://entra.news/feed",
     "https://learn.microsoft.com/api/search/rss?search=%22Windows%2011%22%20%22known%20issues%22&locale=en-us",
     "https://learn.microsoft.com/api/search/rss?search=%22Microsoft%20Intune%22%20%22what%27s%20new%22&locale=en-us",
     "https://learn.microsoft.com/api/search/rss?search=%22Windows%20365%22&locale=en-us",
-
     # --- Apple, Jamf & Android ---
     "https://www.apple.com/newsroom/rss-feed.rss",
     "https://www.jamf.com/blog/rss/",
@@ -73,7 +70,6 @@ FEEDS = [
     "https://macmule.com/feed/",
     "https://developer.android.com/blog/atom.xml",
     "https://developer.android.com/feeds/androidx-release-notes.xml",
-
     # --- Enterprise Tech & General News ---
     "https://www.theregister.com/headlines.atom",
     "https://feeds.arstechnica.com/arstechnica/index?format=xml",
@@ -84,7 +80,6 @@ FEEDS = [
     "https://stackoverflow.blog/feed/atom/",
     "https://rss.slashdot.org/Slashdot/slashdot",
     "https://feeds.feedburner.com/PowershellMagazine",
-
     # --- Hardware, GPUs & Silicon Supply Chain ---
     "https://www.tomshardware.com/feeds/all",
     "https://videocardz.com/rss-feed",
@@ -95,7 +90,6 @@ FEEDS = [
     "https://semiwiki.com/feed/",
     "https://wccftech.com/feed/",
 ]
-
 
 CISA_KEV_JSON_URL = "https://www.cisa.gov/sites/default/files/feeds/known_exploited_vulnerabilities.json"
 HN_TOP_STORIES_URL = "https://hacker-news.firebaseio.com/v0/topstories.json"
@@ -182,11 +176,29 @@ class ArticleExtractorParser(HTMLParser):
             self._buf.append(data)
 
 
+def load_feeds_txt(path: Path = FEEDS_TXT_FILE) -> tuple[list[str], str]:
+    if not path.exists():
+        raw = "\n".join(FALLBACK_FEEDS) + "\n"
+        return list(FALLBACK_FEEDS), raw
+
+    raw = path.read_text(encoding="utf-8")
+    urls: list[str] = []
+    seen: set[str] = set()
+    for line in raw.splitlines():
+        stripped = line.strip()
+        if not stripped or stripped.startswith("#"):
+            continue
+        if stripped.startswith(("https://", "http://")) and stripped not in seen:
+            seen.add(stripped)
+            urls.append(stripped)
+    return (urls or list(FALLBACK_FEEDS)), raw
+
+
 def fetch_url_text(url: str, timeout: int = 15) -> str:
     req = Request(
         url,
         headers={
-            "User-Agent": "UKAdminBriefing/2.7 (endpoint-ops-digest; +https://github.com)",
+            "User-Agent": "UKAdminBriefing/2.8 (endpoint-ops-digest; +https://github.com)",
             "Accept": "text/html, application/rss+xml, application/atom+xml, application/xml, application/json, text/xml, */*",
         },
     )
@@ -194,9 +206,9 @@ def fetch_url_text(url: str, timeout: int = 15) -> str:
         return resp.read().decode("utf-8", errors="replace")
 
 
-def collect_items() -> list[dict]:
+def collect_items(feeds: list[str]) -> list[dict]:
     items = []
-    for url in FEEDS:
+    for url in feeds:
         if len(items) >= MAX_TOTAL_ITEMS:
             break
         try:
@@ -421,10 +433,17 @@ def build_inline_manifest_uri(
     return f"data:application/manifest+json;base64,{manifest_b64}", icon_uri
 
 
-def shared_theme_styles(manifest_uri: str, icon_uri: str, page_title: str) -> str:
+def shared_theme_styles(
+    manifest_uri: str,
+    icon_uri: str,
+    page_title: str,
+    feeds_txt_raw: str,
+    gh_edit_url: str,
+) -> str:
     esc = html.escape
+    feeds_b64 = base64.b64encode(feeds_txt_raw.encode("utf-8")).decode("ascii")
     return f"""<!DOCTYPE html>
-<html lang="en" data-theme="dark" data-style="console">
+<html lang="en" data-theme="dark" data-style="console" data-reading="false">
 <head>
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
@@ -458,6 +477,9 @@ def shared_theme_styles(manifest_uri: str, icon_uri: str, page_title: str) -> st
       --p4: #475569; --p4-bg: rgba(71, 85, 105, 0.12);
       --shadow: 0 4px 16px rgba(15, 23, 42, 0.05);
       --grid-color: rgba(15, 23, 42, 0.05);
+      --shell-max: 1120px;
+      --body-size: 1rem;
+      --body-lh: 1.5;
     }}
     [data-theme="dark"] {{
       --bg-base: #0b0f17;
@@ -474,6 +496,48 @@ def shared_theme_styles(manifest_uri: str, icon_uri: str, page_title: str) -> st
       --p4: #94a3b8; --p4-bg: rgba(148, 163, 184, 0.16);
       --shadow: 0 10px 28px rgba(0, 0, 0, 0.35);
       --grid-color: rgba(148, 163, 184, 0.06);
+    }}
+
+    /* Easy Reading Mode (low-glare morning/late-night comfort) */
+    html[data-reading="true"] {{
+      --shell-max: 760px;
+      --body-size: 1.06rem;
+      --body-lh: 1.72;
+      --bg-base: #efe9dc;
+      --surface: #f7f3ea;
+      --surface-alt: #eae3d4;
+      --header-bg: rgba(239, 233, 220, 0.95);
+      --text: #2a2621;
+      --muted: #655d53;
+      --border: rgba(42, 38, 33, 0.16);
+      --accent: #6d597a;
+      --shadow: none;
+    }}
+    html[data-theme="dark"][data-reading="true"],
+    html[data-style="matrix"][data-reading="true"] {{
+      --bg-base: #15171a;
+      --surface: #1c1f24;
+      --surface-alt: #181b20;
+      --header-bg: rgba(21, 23, 26, 0.95);
+      --text: #d6d1c7;
+      --muted: #989287;
+      --border: rgba(214, 209, 199, 0.15);
+      --accent: #a3b18a;
+      --shadow: none;
+    }}
+    html[data-reading="true"] body {{
+      background-image: none !important;
+      font-family: var(--font-sans) !important;
+    }}
+    html[data-reading="true"] body::after {{ display: none !important; }}
+    html[data-reading="true"] .headline {{
+      color: var(--text) !important;
+      text-shadow: none !important;
+      font-family: var(--font-serif) !important;
+    }}
+    html[data-reading="true"] .grid {{
+      grid-template-columns: 1fr !important;
+      gap: 0.85rem !important;
     }}
 
     /* Style 1: Crisp Ops Console */
@@ -661,13 +725,14 @@ def shared_theme_styles(manifest_uri: str, icon_uri: str, page_title: str) -> st
     html, body {{
       margin: 0; padding: 0; min-height: 100%;
       font-family: var(--body-font);
+      font-size: var(--body-size);
       color: var(--text);
       background-color: var(--bg-base);
-      line-height: 1.5;
+      line-height: var(--body-lh);
       overflow-x: hidden;
     }}
     .shell {{
-      max-width: 1120px;
+      max-width: var(--shell-max);
       margin: 0 auto;
       padding: calc(0.75rem + env(safe-area-inset-top)) calc(0.9rem + env(safe-area-inset-right)) calc(3rem + env(safe-area-inset-bottom)) calc(0.9rem + env(safe-area-inset-left));
     }}
@@ -678,6 +743,7 @@ def shared_theme_styles(manifest_uri: str, icon_uri: str, page_title: str) -> st
     .brand-eyebrow {{
       font-family: var(--meta-font); font-size: 0.72rem; font-weight: 700;
       letter-spacing: 0.08em; text-transform: uppercase; color: var(--accent);
+      cursor: pointer; user-select: none;
     }}
     header.hero h1 {{
       font-family: var(--head-font); margin: 0.15rem 0 0.2rem;
@@ -701,6 +767,7 @@ def shared_theme_styles(manifest_uri: str, icon_uri: str, page_title: str) -> st
       font-family: var(--meta-font); font-size: 0.76rem; font-weight: 700; cursor: pointer;
       white-space: nowrap; text-decoration: none; display: inline-flex; align-items: center;
     }}
+    .theme-btn[aria-pressed="true"] {{ border-color: var(--accent); color: var(--accent); }}
     .controls {{
       position: sticky; top: env(safe-area-inset-top); z-index: 20; margin: 0.25rem 0 1rem; padding: 0.65rem;
       border-radius: var(--radius-card); background: var(--header-bg); border: 1px solid var(--border);
@@ -783,8 +850,40 @@ def shared_theme_styles(manifest_uri: str, icon_uri: str, page_title: str) -> st
     .meta-footer {{
       margin-top: 1.5rem; text-align: center; font-family: var(--meta-font); font-size: 0.74rem; color: var(--muted);
     }}
+    #feed-modal {{
+      display: none; position: fixed; inset: 0; z-index: 1000; background: rgba(0,0,0,0.65);
+      padding: 1rem; align-items: center; justify-content: center;
+    }}
+    #feed-modal.open {{ display: flex; }}
+    .modal-panel {{
+      width: 100%; max-width: 600px; background: var(--surface); color: var(--text);
+      border: 1px solid var(--border); border-radius: var(--radius-card); padding: 1rem;
+      display: flex; flex-direction: column; gap: 0.6rem; box-shadow: var(--shadow);
+    }}
   </style>
-</head>"""
+</head>
+  <script id="repo-feeds-b64" type="application/json">"{esc(feeds_b64)}"</script>
+  <div id="feed-modal" role="dialog" aria-modal="true" aria-label="Hidden Feed Lab">
+    <div class="modal-panel">
+      <div style="display:flex;justify-content:space-between;align-items:center;">
+        <strong style="font-family:var(--meta-font);font-size:0.84rem;">HIDDEN FEED LAB (TEST LOCAL + EXPORT feeds.txt)</strong>
+        <button type="button" id="feed-close" class="theme-btn">Close</button>
+      </div>
+      <div style="display:flex;gap:0.4rem;flex-wrap:wrap;">
+        <input id="feed-test-url" type="url" placeholder="https://example.com/feed.xml" style="flex:1;min-width:220px;min-height:38px;padding:0 0.65rem;border-radius:var(--radius-ctrl);border:1px solid var(--border);background:var(--surface-alt);color:var(--text);" />
+        <button type="button" id="feed-test-btn" class="expand-btn">Test Feed</button>
+        <button type="button" id="feed-add-btn" class="reader-btn">Add Local</button>
+      </div>
+      <div id="feed-test-status" style="font-family:var(--meta-font);font-size:0.75rem;color:var(--muted);">Triple-click eyebrow or press Ctrl+Alt+F.</div>
+      <textarea id="feed-txt-out" rows="9" style="width:100%;font-family:var(--font-mono);font-size:0.75rem;padding:0.55rem;border-radius:var(--radius-ctrl);border:1px solid var(--border);background:var(--surface-alt);color:var(--text);"></textarea>
+      <div style="display:flex;gap:0.45rem;flex-wrap:wrap;">
+        <button type="button" id="feed-copy-btn" class="expand-btn">Copy feeds.txt</button>
+        <button type="button" id="feed-dl-btn" class="expand-btn">Download feeds.txt</button>
+        <button type="button" id="feed-clear-btn" class="expand-btn">Clear Local Tests</button>
+        <a id="feed-gh-link" class="reader-btn" href="{esc(gh_edit_url, quote=True)}" target="_blank" rel="noopener" style="{'' if gh_edit_url else 'display:none;'}">Edit feeds.txt on GitHub</a>
+      </div>
+    </div>
+  </div>"""
 
 
 def shared_switcher_script() -> str:
@@ -792,12 +891,15 @@ def shared_switcher_script() -> str:
     (() => {
       const root = document.documentElement;
       const themeBtn = document.getElementById("theme-toggle");
+      const readingBtn = document.getElementById("reading-toggle");
       const themeMeta = document.getElementById("theme-color-meta");
       const styleBtns = Array.from(document.querySelectorAll(".style-btn"));
 
       function syncThemeMeta() {
         if (!themeMeta) return;
-        if (root.getAttribute("data-style") === "matrix") {
+        if (root.getAttribute("data-reading") === "true") {
+          themeMeta.setAttribute("content", root.getAttribute("data-theme") === "dark" ? "#15171a" : "#efe9dc");
+        } else if (root.getAttribute("data-style") === "matrix") {
           themeMeta.setAttribute("content", "#020804");
         } else if (root.getAttribute("data-theme") === "dark") {
           themeMeta.setAttribute("content", "#0b0f17");
@@ -827,8 +929,16 @@ def shared_switcher_script() -> str:
         syncThemeMeta();
       }
 
+      function applyReading(enabled) {
+        root.setAttribute("data-reading", enabled ? "true" : "false");
+        if (readingBtn) readingBtn.setAttribute("aria-pressed", enabled ? "true" : "false");
+        localStorage.setItem("uk_briefing_reading", enabled ? "true" : "false");
+        syncThemeMeta();
+      }
+
       applyStyle(localStorage.getItem("uk_briefing_style") || "console");
       applyTheme(localStorage.getItem("uk_briefing_theme") || "dark");
+      applyReading(localStorage.getItem("uk_briefing_reading") === "true");
 
       styleBtns.forEach((btn) => {
         btn.addEventListener("click", () => applyStyle(btn.dataset.style));
@@ -839,6 +949,106 @@ def shared_switcher_script() -> str:
           applyTheme(root.getAttribute("data-theme") === "dark" ? "light" : "dark");
         });
       }
+
+      if (readingBtn) {
+        readingBtn.addEventListener("click", () => {
+          applyReading(root.getAttribute("data-reading") !== "true");
+        });
+      }
+
+      // Hidden Feed Lab (local test + feeds.txt export)
+      const STORAGE_KEY = "uk_briefing_local_feeds_v1";
+      const modal = document.getElementById("feed-modal");
+      const eyebrow = document.querySelector(".brand-eyebrow");
+      const out = document.getElementById("feed-txt-out");
+      const status = document.getElementById("feed-test-status");
+      const urlInput = document.getElementById("feed-test-url");
+      const b64El = document.getElementById("repo-feeds-b64");
+
+      const decodeRepoFeeds = () => {
+        try {
+          const rawB64 = JSON.parse(b64El?.textContent || '""');
+          const bytes = Uint8Array.from(atob(rawB64), (c) => c.charCodeAt(0));
+          return new TextDecoder().decode(bytes);
+        } catch {
+          return "";
+        }
+      };
+      const getLocalFeeds = () => {
+        try { return JSON.parse(localStorage.getItem(STORAGE_KEY) || "[]"); } catch { return []; }
+      };
+      const setLocalFeeds = (arr) => localStorage.setItem(STORAGE_KEY, JSON.stringify(arr));
+
+      const refreshTextarea = () => {
+        if (!out) return;
+        const base = decodeRepoFeeds().trimEnd();
+        const locals = getLocalFeeds();
+        out.value = locals.length
+          ? `${base}\\n\\n# --- Local Tested Feeds (pending commit to feeds.txt) ---\\n${locals.join("\\n")}\\n`
+          : `${base}\\n`;
+      };
+
+      const openModal = () => { refreshTextarea(); modal?.classList.add("open"); };
+      const closeModal = () => modal?.classList.remove("open");
+
+      let clicks = 0, timer = null;
+      eyebrow?.addEventListener("click", () => {
+        clicks += 1;
+        clearTimeout(timer);
+        timer = setTimeout(() => { clicks = 0; }, 700);
+        if (clicks >= 3) { clicks = 0; openModal(); }
+      });
+      document.addEventListener("keydown", (e) => {
+        if (e.ctrlKey && e.altKey && e.key.toLowerCase() === "f") {
+          e.preventDefault();
+          modal?.classList.contains("open") ? closeModal() : openModal();
+        }
+      });
+      document.getElementById("feed-close")?.addEventListener("click", closeModal);
+      modal?.addEventListener("click", (e) => { if (e.target === modal) closeModal(); });
+
+      document.getElementById("feed-test-btn")?.addEventListener("click", async () => {
+        const u = (urlInput?.value || "").trim();
+        if (!/^https?:\\/\\//i.test(u)) {
+          if (status) status.textContent = "Enter a valid http(s) URL.";
+          return;
+        }
+        if (status) status.textContent = "Testing feed...";
+        try {
+          const res = await fetch(u);
+          const txt = await res.text();
+          const doc = new DOMParser().parseFromString(txt, "text/xml");
+          const count = doc.querySelectorAll("item, entry").length;
+          if (status) status.textContent = `OK (${res.status}) — parsed ${count} items.`;
+        } catch (err) {
+          if (status) status.textContent = `Browser fetch blocked/CORS (${err.message}). Still safe to add for feeds.txt export.`;
+        }
+      });
+
+      document.getElementById("feed-add-btn")?.addEventListener("click", () => {
+        const u = (urlInput?.value || "").trim();
+        if (!/^https?:\\/\\//i.test(u)) return;
+        const locals = getLocalFeeds();
+        if (!locals.includes(u)) { locals.push(u); setLocalFeeds(locals); }
+        if (urlInput) urlInput.value = "";
+        refreshTextarea();
+        if (status) status.textContent = "Added to local list. Copy/download feeds.txt when ready to commit.";
+      });
+
+      document.getElementById("feed-clear-btn")?.addEventListener("click", () => {
+        setLocalFeeds([]);
+        refreshTextarea();
+        if (status) status.textContent = "Cleared local test feeds.";
+      });
+      document.getElementById("feed-copy-btn")?.addEventListener("click", () => navigator.clipboard?.writeText(out?.value || ""));
+      document.getElementById("feed-dl-btn")?.addEventListener("click", () => {
+        const blob = new Blob([out?.value || ""], { type: "text/plain;charset=utf-8" });
+        const a = document.createElement("a");
+        a.href = URL.createObjectURL(blob);
+        a.download = "feeds.txt";
+        a.click();
+        URL.revokeObjectURL(a.href);
+      });
     })();
   </script>"""
 
@@ -850,12 +1060,15 @@ def render_article_reader_html(
     reader_rel_path: str,
     blocks: list[tuple[str, str]],
     dateline: str,
+    feeds_txt_raw: str,
 ) -> str:
     esc = html.escape
     manifest_uri, icon_uri = build_inline_manifest_uri(
         card.headline, short_name="Briefing Note", start_url=f"../{reader_rel_path}"
     )
-    head = shared_theme_styles(manifest_uri, icon_uri, f"{card.headline} — UK Ops Brief")
+    head = shared_theme_styles(
+        manifest_uri, icon_uri, f"{card.headline} — UK Ops Brief", feeds_txt_raw, GITHUB_FEEDS_EDIT_URL
+    )
     url = safe_url(card.url)
     ext_html = (
         f'<a class="ext-link" href="{url}" target="_blank" rel="noopener noreferrer">Original source ↗</a>'
@@ -895,6 +1108,7 @@ def render_article_reader_html(
           <button type="button" class="style-btn" data-style="glass">Glass</button>
           <button type="button" class="style-btn" data-style="matrix">Matrix</button>
         </div>
+        <button type="button" id="reading-toggle" class="theme-btn" aria-pressed="false">Reading</button>
         <button type="button" id="theme-toggle" class="theme-btn">Light</button>
       </div>
     </header>
@@ -938,7 +1152,9 @@ def render_article_reader_html(
 """
 
 
-def build_article_pages(sorted_cards: list[BriefingCard], dateline: str) -> dict[int, str]:
+def build_article_pages(
+    sorted_cards: list[BriefingCard], dateline: str, feeds_txt_raw: str
+) -> dict[int, str]:
     ARTICLES_OUT_DIR.mkdir(parents=True, exist_ok=True)
     for old_file in ARTICLES_OUT_DIR.glob("*.html"):
         old_file.unlink()
@@ -959,7 +1175,9 @@ def build_article_pages(sorted_cards: list[BriefingCard], dateline: str) -> dict
             except Exception as exc:
                 print(f"[reader-skip] {c.url} -> {exc}")
 
-        page_html = render_article_reader_html(c, prio, cat, rel_path, blocks, dateline)
+        page_html = render_article_reader_html(
+            c, prio, cat, rel_path, blocks, dateline, feeds_txt_raw
+        )
         (ARTICLES_OUT_DIR / f"item-{idx + 1:02d}.html").write_text(page_html, encoding="utf-8")
         links_by_idx[idx] = rel_path
 
@@ -973,6 +1191,7 @@ def render_html(
     reader_links: dict[int, str],
     dateline: str,
     updated_utc: str,
+    feeds_txt_raw: str,
 ) -> str:
     esc = html.escape
     counts = {"P1": 0, "P2": 0, "P3": 0, "P4": 0}
@@ -1025,7 +1244,9 @@ def render_html(
     )
 
     manifest_uri, icon_uri = build_inline_manifest_uri(edition.title)
-    head = shared_theme_styles(manifest_uri, icon_uri, f"{edition.title} — {dateline}")
+    head = shared_theme_styles(
+        manifest_uri, icon_uri, f"{edition.title} — {dateline}", feeds_txt_raw, GITHUB_FEEDS_EDIT_URL
+    )
 
     return f"""{head}
 <body>
@@ -1043,6 +1264,7 @@ def render_html(
           <button type="button" class="style-btn" data-style="glass">Glass</button>
           <button type="button" class="style-btn" data-style="matrix">Matrix</button>
         </div>
+        <button type="button" id="reading-toggle" class="theme-btn" aria-pressed="false">Reading</button>
         <button type="button" id="theme-toggle" class="theme-btn">Light</button>
       </div>
     </header>
@@ -1133,7 +1355,8 @@ def render_html(
 
 
 def main() -> None:
-    items = collect_items()
+    feeds, feeds_txt_raw = load_feeds_txt(FEEDS_TXT_FILE)
+    items = collect_items(feeds)
     items.extend(collect_cisa_kev(MAX_KEV_ITEMS))
     items.extend(collect_hacker_news(MAX_HN_ITEMS))
     if not items:
@@ -1156,8 +1379,10 @@ def main() -> None:
     sorted_cards = sorted(
         edition.cards, key=lambda c: priority_order.get(c.priority.upper(), 9)
     )
-    reader_links = build_article_pages(sorted_cards, dateline)
-    html_page = render_html(edition, sorted_cards, reader_links, dateline, updated_utc)
+    reader_links = build_article_pages(sorted_cards, dateline, feeds_txt_raw)
+    html_page = render_html(
+        edition, sorted_cards, reader_links, dateline, updated_utc, feeds_txt_raw
+    )
     HTML_OUT_FILE.write_text(html_page, encoding="utf-8")
     print(f"Done! Wrote {HTML_OUT_FILE.resolve()} with {len(sorted_cards)} cards.")
 
