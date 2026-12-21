@@ -90,6 +90,7 @@ MAX_SCRAPED_ARTICLES = 30
 GEMINI_BATCH_SIZE = 40
 GEMINI_BATCH_PAUSE_SEC = 10
 MODEL = "gemini-3.5-flash-lite"
+FALLBACK_MODEL = os.getenv("GEMINI_FALLBACK_MODEL", "").strip()
 RETRY_DELAYS_SEC = (15, 30, 45, 60)
 
 
@@ -126,8 +127,6 @@ class BriefingEdition(BaseModel):
 
 
 class ArticleExtractorParser(HTMLParser):
-    """Lightweight stdlib HTML cleaner that extracts readable blocks while skipping nav/chrome."""
-
     SKIP_TAGS = {
         "script", "style", "noscript", "svg", "nav", "footer", "header",
         "aside", "form", "button", "iframe",
@@ -189,7 +188,7 @@ def fetch_url_text(url: str, timeout: int = 12) -> str:
     req = Request(
         url,
         headers={
-            "User-Agent": "UKAdminBriefing/3.0 (endpoint-ops-digest; +https://github.com)",
+            "User-Agent": "UKAdminBriefing/3.1 (endpoint-ops-digest; +https://github.com)",
             "Accept": "text/html, application/rss+xml, application/atom+xml, application/xml, application/json, text/xml, */*",
         },
     )
@@ -225,7 +224,6 @@ def collect_items(feeds: list[str]) -> list[dict]:
             })
         per_feed_buckets.append(bucket)
 
-    # Round-robin across feeds so lower-section sources still get sampled before MAX_TOTAL_ITEMS
     items: list[dict] = []
     for depth in range(MAX_ITEMS_PER_FEED):
         for bucket in per_feed_buckets:
@@ -317,31 +315,14 @@ def collect_hacker_news(limit: int = MAX_HN_ITEMS) -> list[dict]:
     return hn_items
 
 
-def _generate_batch(client: genai.Client, batch: list[dict], dateline: str) -> list[BriefingCard]:
-    prompt = f"""You are a senior UK enterprise & public-sector endpoint-management engineer.
-Date: {dateline}
-
-Convert the RSS and JSON feed items below into BriefingCard objects.
-Rules:
-1. Keep ALL distinct, non-duplicate technical items, outages, CVEs, KBs, MDM/Entra/Apple/Android updates, and hardware stories in this batch. Do NOT over-prune to a tiny summary.
-2. Merge exact duplicates only.
-3. Assign `priority`:
-   - P1: Active service outages, broken Windows updates, OOBE/Autopilot blockers, actively exploited vulnerabilities (including CISA KEV), urgent UK/NCSC/NHS advisories
-   - P2: Confirmed bugs, KB fixes, workarounds, troubleshooting reports
-   - P3: Major updates, Intune/Entra/Apple/Android/UK digital platform changes, notable engineering/hardware releases
-   - P4: Upcoming changes, deprecations, previews, roadmap items, interesting tech/homelab/dev reads
-4. Populate `synopsis`, `technical_notes`, and `action` using exact `url` values from the input items. Keep tone dry, factual, and zero-fluff.
-
-Items:
-{json.dumps(batch, indent=2)}
-"""
+def _call_model_with_retries(client: genai.Client, model_name: str, prompt: str) -> list[BriefingCard]:
     last_exc: Exception | None = None
     total_tries = len(RETRY_DELAYS_SEC) + 1
 
     for attempt in range(1, total_tries + 1):
         try:
             response = client.models.generate_content(
-                model=MODEL,
+                model=model_name,
                 contents=prompt,
                 config={
                     "response_mime_type": "application/json",
@@ -363,24 +344,58 @@ Items:
             if not retryable or attempt == total_tries:
                 break
             sleep_for = RETRY_DELAYS_SEC[attempt - 1]
-            log(f"[stall] attempt {attempt}/{total_tries} busy — waiting {sleep_for}s...")
+            log(f"[stall] ({model_name}) attempt {attempt}/{total_tries} busy — waiting {sleep_for}s...")
             time.sleep(sleep_for)
 
     assert last_exc is not None
     raise last_exc
 
 
+def _generate_batch(client: genai.Client, batch: list[dict], dateline: str) -> list[BriefingCard]:
+    prompt = f"""You are a senior UK enterprise & public-sector endpoint-management engineer.
+Date: {dateline}
+
+Convert the RSS and JSON feed items below into BriefingCard objects.
+Rules:
+1. Keep ALL distinct, non-duplicate technical items, outages, CVEs, KBs, MDM/Entra/Apple/Android updates, and hardware stories in this batch. Do NOT over-prune to a tiny summary.
+2. Merge exact duplicates only.
+3. Assign `priority`:
+   - P1: Active service outages, broken Windows updates, OOBE/Autopilot blockers, actively exploited vulnerabilities (including CISA KEV), urgent UK/NCSC/NHS advisories
+   - P2: Confirmed bugs, KB fixes, workarounds, troubleshooting reports
+   - P3: Major updates, Intune/Entra/Apple/Android/UK digital platform changes, notable engineering/hardware releases
+   - P4: Upcoming changes, deprecations, previews, roadmap items, interesting tech/homelab/dev reads
+4. Populate `synopsis`, `technical_notes`, and `action` using exact `url` values from the input items. Keep tone dry, factual, and zero-fluff.
+
+Items:
+{json.dumps(batch, indent=2)}
+"""
+    try:
+        return _call_model_with_retries(client, MODEL, prompt)
+    except Exception as exc:
+        if FALLBACK_MODEL and FALLBACK_MODEL != MODEL:
+            log(f"[fallback] {MODEL} failed ({exc}); trying {FALLBACK_MODEL}...")
+            return _call_model_with_retries(client, FALLBACK_MODEL, prompt)
+        raise
+
+
 def generate_briefing(items: list[dict], dateline: str) -> BriefingEdition:
     client = genai.Client()
     all_cards: list[BriefingCard] = []
     seen_keys: set[str] = set()
+    failed_batches = 0
 
     total_batches = (len(items) + GEMINI_BATCH_SIZE - 1) // GEMINI_BATCH_SIZE
     for i in range(0, len(items), GEMINI_BATCH_SIZE):
         batch = items[i : i + GEMINI_BATCH_SIZE]
         batch_num = (i // GEMINI_BATCH_SIZE) + 1
         log(f"[batch {batch_num}/{total_batches}] Sending {len(batch)} items to {MODEL}...")
-        cards = _generate_batch(client, batch, dateline)
+        try:
+            cards = _generate_batch(client, batch, dateline)
+        except Exception as exc:
+            failed_batches += 1
+            log(f"[batch {batch_num}/{total_batches}] FAILED (keeping prior batches): {exc}")
+            continue
+
         log(f"[batch {batch_num}/{total_batches}] Received {len(cards)} cards.")
         for card in cards:
             key = (card.url or card.headline).strip().lower()
@@ -391,6 +406,10 @@ def generate_briefing(items: list[dict], dateline: str) -> BriefingEdition:
             log(f"[pace] waiting {GEMINI_BATCH_PAUSE_SEC}s before next batch...")
             time.sleep(GEMINI_BATCH_PAUSE_SEC)
 
+    if not all_cards:
+        raise RuntimeError(f"All {total_batches} Gemini batches failed.")
+    if failed_batches:
+        log(f"[warn] Completed with {failed_batches}/{total_batches} failed batches; kept {len(all_cards)} cards.")
     return BriefingEdition(cards=all_cards)
 
 
@@ -485,332 +504,88 @@ def shared_theme_styles(
       --font-sans: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Inter, sans-serif;
       --font-serif: Georgia, "Times New Roman", "Liberation Serif", serif;
       --font-mono: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
-
-      --bg-base: #f4f6f9;
-      --surface: #ffffff;
-      --surface-alt: #f8fafc;
-      --header-bg: rgba(248, 250, 252, 0.90);
-      --text: #0f172a;
-      --muted: #475569;
-      --border: rgba(15, 23, 42, 0.14);
-      --accent: #1d4ed8;
-      --p1: #dc2626; --p1-bg: rgba(220, 38, 38, 0.11);
-      --p2: #d97706; --p2-bg: rgba(217, 119, 6, 0.12);
-      --p3: #2563eb; --p3-bg: rgba(37, 99, 235, 0.11);
-      --p4: #475569; --p4-bg: rgba(71, 85, 105, 0.12);
-      --shadow: 0 4px 16px rgba(15, 23, 42, 0.05);
-      --grid-color: rgba(15, 23, 42, 0.05);
-      --shell-max: 1120px;
-      --body-size: 1rem;
-      --body-lh: 1.5;
+      --bg-base: #f4f6f9; --surface: #ffffff; --surface-alt: #f8fafc;
+      --header-bg: rgba(248, 250, 252, 0.90); --text: #0f172a; --muted: #475569;
+      --border: rgba(15, 23, 42, 0.14); --accent: #1d4ed8;
+      --p1: #dc2626; --p1-bg: rgba(220, 38, 38, 0.11); --p2: #d97706; --p2-bg: rgba(217, 119, 6, 0.12);
+      --p3: #2563eb; --p3-bg: rgba(37, 99, 235, 0.11); --p4: #475569; --p4-bg: rgba(71, 85, 105, 0.12);
+      --shadow: 0 4px 16px rgba(15, 23, 42, 0.05); --grid-color: rgba(15, 23, 42, 0.05);
+      --shell-max: 1120px; --body-size: 1rem; --body-lh: 1.5;
     }}
     [data-theme="dark"] {{
-      --bg-base: #0b0f17;
-      --surface: #121826;
-      --surface-alt: #0f1522;
-      --header-bg: rgba(13, 18, 30, 0.88);
-      --text: #eef2f7;
-      --muted: #94a3b8;
-      --border: rgba(148, 163, 184, 0.20);
-      --accent: #60a5fa;
-      --p1: #f87171; --p1-bg: rgba(248, 113, 113, 0.16);
-      --p2: #fbbf24; --p2-bg: rgba(251, 191, 36, 0.16);
-      --p3: #60a5fa; --p3-bg: rgba(96, 165, 250, 0.16);
-      --p4: #94a3b8; --p4-bg: rgba(148, 163, 184, 0.16);
-      --shadow: 0 10px 28px rgba(0, 0, 0, 0.35);
-      --grid-color: rgba(148, 163, 184, 0.06);
+      --bg-base: #0b0f17; --surface: #121826; --surface-alt: #0f1522;
+      --header-bg: rgba(13, 18, 30, 0.88); --text: #eef2f7; --muted: #94a3b8;
+      --border: rgba(148, 163, 184, 0.20); --accent: #60a5fa;
+      --p1: #f87171; --p1-bg: rgba(248, 113, 113, 0.16); --p2: #fbbf24; --p2-bg: rgba(251, 191, 36, 0.16);
+      --p3: #60a5fa; --p3-bg: rgba(96, 165, 250, 0.16); --p4: #94a3b8; --p4-bg: rgba(148, 163, 184, 0.16);
+      --shadow: 0 10px 28px rgba(0, 0, 0, 0.35); --grid-color: rgba(148, 163, 184, 0.06);
     }}
-
     html[data-reading="true"] {{
-      --shell-max: 760px;
-      --body-size: 1.06rem;
-      --body-lh: 1.72;
-      --bg-base: #efe9dc;
-      --surface: #f7f3ea;
-      --surface-alt: #eae3d4;
-      --header-bg: rgba(239, 233, 220, 0.95);
-      --text: #2a2621;
-      --muted: #655d53;
-      --border: rgba(42, 38, 33, 0.16);
-      --accent: #6d597a;
-      --shadow: none;
+      --shell-max: 760px; --body-size: 1.06rem; --body-lh: 1.72;
+      --bg-base: #efe9dc; --surface: #f7f3ea; --surface-alt: #eae3d4;
+      --header-bg: rgba(239, 233, 220, 0.95); --text: #2a2621; --muted: #655d53;
+      --border: rgba(42, 38, 33, 0.16); --accent: #6d597a; --shadow: none;
     }}
     html[data-theme="dark"][data-reading="true"],
     html[data-style="matrix"][data-reading="true"] {{
-      --bg-base: #15171a;
-      --surface: #1c1f24;
-      --surface-alt: #181b20;
-      --header-bg: rgba(21, 23, 26, 0.95);
-      --text: #d6d1c7;
-      --muted: #989287;
-      --border: rgba(214, 209, 199, 0.15);
-      --accent: #a3b18a;
-      --shadow: none;
+      --bg-base: #15171a; --surface: #1c1f24; --surface-alt: #181b20;
+      --header-bg: rgba(21, 23, 26, 0.95); --text: #d6d1c7; --muted: #989287;
+      --border: rgba(214, 209, 199, 0.15); --accent: #a3b18a; --shadow: none;
     }}
-    html[data-reading="true"] body {{
-      background-image: none !important;
-      font-family: var(--font-sans) !important;
-    }}
+    html[data-reading="true"] body {{ background-image: none !important; font-family: var(--font-sans) !important; }}
     html[data-reading="true"] body::after {{ display: none !important; }}
-    html[data-reading="true"] .headline {{
-      color: var(--text) !important;
-      text-shadow: none !important;
-      font-family: var(--font-serif) !important;
-    }}
-    html[data-reading="true"] .grid {{
-      grid-template-columns: 1fr !important;
-      gap: 0.85rem !important;
-    }}
-
-    html[data-style="console"] {{
-      --body-font: var(--font-sans);
-      --head-font: var(--font-mono);
-      --meta-font: var(--font-mono);
-      --radius-card: 6px;
-      --radius-ctrl: 6px;
-      --radius-pill: 4px;
-      --card-pad: 0.85rem 0.9rem;
-      --grid-gap: 0.7rem;
-      --blur: 0px;
-    }}
-    html[data-style="console"] body {{
-      background-image:
-        linear-gradient(to right, var(--grid-color) 1px, transparent 1px),
-        linear-gradient(to bottom, var(--grid-color) 1px, transparent 1px);
-      background-size: 28px 28px;
-    }}
-    html[data-style="console"] header.hero h1 {{
-      text-transform: uppercase;
-      letter-spacing: 0.02em;
-      font-size: clamp(1.15rem, 4vw, 1.55rem);
-    }}
-    html[data-style="console"] .brand-eyebrow::before {{
-      content: "// ";
-      opacity: 0.75;
-    }}
-    html[data-style="console"] .action-box {{
-      border-left: 3px solid var(--accent);
-      background: var(--surface-alt);
-    }}
-    html[data-style="console"] .action-text {{
-      font-family: var(--font-mono);
-      font-size: 0.79rem;
-    }}
-
-    html[data-style="broadsheet"] {{
-      --body-font: var(--font-sans);
-      --head-font: var(--font-serif);
-      --meta-font: var(--font-sans);
-      --radius-card: 0px;
-      --radius-ctrl: 2px;
-      --radius-pill: 999px;
-      --card-pad: 1.05rem 0.25rem;
-      --grid-gap: 0px 2rem;
-      --shadow: none;
-      --blur: 0px;
-    }}
+    html[data-reading="true"] .headline {{ color: var(--text) !important; text-shadow: none !important; font-family: var(--font-serif) !important; }}
+    html[data-reading="true"] .grid {{ grid-template-columns: 1fr !important; gap: 0.85rem !important; }}
+    html[data-style="console"] {{ --body-font: var(--font-sans); --head-font: var(--font-mono); --meta-font: var(--font-mono); --radius-card: 6px; --radius-ctrl: 6px; --radius-pill: 4px; --card-pad: 0.85rem 0.9rem; --grid-gap: 0.7rem; --blur: 0px; }}
+    html[data-style="console"] body {{ background-image: linear-gradient(to right, var(--grid-color) 1px, transparent 1px), linear-gradient(to bottom, var(--grid-color) 1px, transparent 1px); background-size: 28px 28px; }}
+    html[data-style="console"] header.hero h1 {{ text-transform: uppercase; letter-spacing: 0.02em; font-size: clamp(1.15rem, 4vw, 1.55rem); }}
+    html[data-style="console"] .brand-eyebrow::before {{ content: "// "; opacity: 0.75; }}
+    html[data-style="console"] .action-box {{ border-left: 3px solid var(--accent); background: var(--surface-alt); }}
+    html[data-style="console"] .action-text {{ font-family: var(--font-mono); font-size: 0.79rem; }}
+    html[data-style="broadsheet"] {{ --body-font: var(--font-sans); --head-font: var(--font-serif); --meta-font: var(--font-sans); --radius-card: 0px; --radius-ctrl: 2px; --radius-pill: 999px; --card-pad: 1.05rem 0.25rem; --grid-gap: 0px 2rem; --shadow: none; --blur: 0px; }}
     html[data-style="broadsheet"] body {{ background-image: none; }}
-    html[data-style="broadsheet"] header.hero {{
-      border-top: 3px double var(--border);
-      border-bottom: 1px solid var(--border);
-      padding: 1rem 0;
-      margin-bottom: 0.5rem;
-    }}
-    html[data-style="broadsheet"] header.hero h1 {{
-      font-family: var(--font-serif);
-      font-weight: 700;
-      letter-spacing: -0.015em;
-      font-size: clamp(1.5rem, 5.2vw, 2.2rem);
-    }}
-    html[data-style="broadsheet"] .controls {{
-      border-left: none; border-right: none; border-radius: 0;
-      background: var(--bg-base); box-shadow: none; padding: 0.65rem 0;
-    }}
-    html[data-style="broadsheet"] .card {{
-      background: transparent; border: none; border-bottom: 1px solid var(--border);
-      border-left: none !important; box-shadow: none; border-radius: 0;
-    }}
-    html[data-style="broadsheet"] .action-box {{
-      background: transparent; border: none; border-top: 1px dotted var(--border);
-      padding: 0.55rem 0 0; border-radius: 0;
-    }}
-
-    html[data-style="glass"] {{
-      --body-font: var(--font-sans);
-      --head-font: var(--font-sans);
-      --meta-font: var(--font-sans);
-      --radius-card: 18px;
-      --radius-ctrl: 14px;
-      --radius-pill: 999px;
-      --card-pad: 1.05rem 1.05rem 0.95rem;
-      --grid-gap: 1rem;
-      --blur: 14px;
-    }}
-    html[data-style="glass"] body {{
-      background-image:
-        radial-gradient(circle at 12% 10%, rgba(59, 130, 246, 0.22), transparent 42%),
-        radial-gradient(circle at 88% 18%, rgba(16, 185, 129, 0.14), transparent 40%),
-        radial-gradient(circle at 50% 90%, rgba(99, 102, 241, 0.14), transparent 45%);
-      background-attachment: fixed;
-    }}
-    html[data-style="glass"] .card,
-    html[data-style="glass"] .reader-article {{
-      background: rgba(255, 255, 255, 0.72);
-      backdrop-filter: blur(var(--blur));
-      -webkit-backdrop-filter: blur(var(--blur));
-    }}
-    html[data-theme="dark"][data-style="glass"] .card,
-    html[data-theme="dark"][data-style="glass"] .reader-article {{
-      background: rgba(18, 24, 38, 0.72);
-    }}
-    html[data-style="glass"] .controls {{
-      backdrop-filter: blur(var(--blur));
-      -webkit-backdrop-filter: blur(var(--blur));
-    }}
-
-    html[data-style="matrix"] {{
-      --body-font: var(--font-mono);
-      --head-font: var(--font-mono);
-      --meta-font: var(--font-mono);
-      --bg-base: #020804;
-      --surface: #041208;
-      --surface-alt: #030d06;
-      --header-bg: rgba(2, 10, 5, 0.94);
-      --text: #b9ffca;
-      --muted: #3fb968;
-      --border: rgba(0, 255, 65, 0.26);
-      --accent: #00ff41;
-      --p1: #ff4d4d; --p1-bg: rgba(255, 77, 77, 0.16);
-      --p2: #facc15; --p2-bg: rgba(250, 204, 21, 0.14);
-      --p3: #00ff41; --p3-bg: rgba(0, 255, 65, 0.14);
-      --p4: #3fb968; --p4-bg: rgba(63, 185, 104, 0.14);
-      --shadow: 0 0 18px rgba(0, 255, 65, 0.08);
-      --radius-card: 2px;
-      --radius-ctrl: 2px;
-      --radius-pill: 2px;
-      --card-pad: 0.85rem 0.9rem;
-      --grid-gap: 0.75rem;
-      --blur: 0px;
-    }}
-    html[data-style="matrix"] body {{
-      background-image:
-        radial-gradient(circle at 50% 0%, rgba(0, 255, 65, 0.10), transparent 55%),
-        linear-gradient(to bottom, rgba(0, 255, 65, 0.03) 1px, transparent 1px);
-      background-size: 100% 100%, 100% 4px;
-    }}
-    html[data-style="matrix"] body::after {{
-      content: "";
-      position: fixed;
-      inset: 0;
-      pointer-events: none;
-      z-index: 999;
-      background: repeating-linear-gradient(
-        to bottom,
-        rgba(0, 0, 0, 0) 0px,
-        rgba(0, 0, 0, 0) 2px,
-        rgba(0, 0, 0, 0.16) 3px
-      );
-    }}
-    html[data-style="matrix"] header.hero h1,
-    html[data-style="matrix"] .headline {{
-      color: #00ff41;
-      text-shadow: 0 0 8px rgba(0, 255, 65, 0.35);
-    }}
-    html[data-style="matrix"] header.hero h1 {{
-      text-transform: uppercase;
-      letter-spacing: 0.04em;
-      font-size: clamp(1.15rem, 4vw, 1.55rem);
-    }}
-    html[data-style="matrix"] .brand-eyebrow::before {{
-      content: "SYS:// ";
-    }}
-    html[data-style="matrix"] .style-btn.active,
-    html[data-style="matrix"] .pill.active {{
-      background: #00ff41;
-      border-color: #00ff41;
-      color: #020804;
-      box-shadow: 0 0 10px rgba(0, 255, 65, 0.4);
-    }}
-    html[data-style="matrix"] .action-box {{
-      border-left: 3px solid #00ff41;
-    }}
-    html[data-style="matrix"] .action-text::before {{
-      content: "> ";
-      color: #00ff41;
-    }}
-
+    html[data-style="broadsheet"] header.hero {{ border-top: 3px double var(--border); border-bottom: 1px solid var(--border); padding: 1rem 0; margin-bottom: 0.5rem; }}
+    html[data-style="broadsheet"] header.hero h1 {{ font-family: var(--font-serif); font-weight: 700; letter-spacing: -0.015em; font-size: clamp(1.5rem, 5.2vw, 2.2rem); }}
+    html[data-style="broadsheet"] .controls {{ border-left: none; border-right: none; border-radius: 0; background: var(--bg-base); box-shadow: none; padding: 0.65rem 0; }}
+    html[data-style="broadsheet"] .card {{ background: transparent; border: none; border-bottom: 1px solid var(--border); border-left: none !important; box-shadow: none; border-radius: 0; }}
+    html[data-style="broadsheet"] .action-box {{ background: transparent; border: none; border-top: 1px dotted var(--border); padding: 0.55rem 0 0; border-radius: 0; }}
+    html[data-style="glass"] {{ --body-font: var(--font-sans); --head-font: var(--font-sans); --meta-font: var(--font-sans); --radius-card: 18px; --radius-ctrl: 14px; --radius-pill: 999px; --card-pad: 1.05rem 1.05rem 0.95rem; --grid-gap: 1rem; --blur: 14px; }}
+    html[data-style="glass"] body {{ background-image: radial-gradient(circle at 12% 10%, rgba(59, 130, 246, 0.22), transparent 42%), radial-gradient(circle at 88% 18%, rgba(16, 185, 129, 0.14), transparent 40%), radial-gradient(circle at 50% 90%, rgba(99, 102, 241, 0.14), transparent 45%); background-attachment: fixed; }}
+    html[data-style="glass"] .card, html[data-style="glass"] .reader-article {{ background: rgba(255, 255, 255, 0.72); backdrop-filter: blur(var(--blur)); -webkit-backdrop-filter: blur(var(--blur)); }}
+    html[data-theme="dark"][data-style="glass"] .card, html[data-theme="dark"][data-style="glass"] .reader-article {{ background: rgba(18, 24, 38, 0.72); }}
+    html[data-style="glass"] .controls {{ backdrop-filter: blur(var(--blur)); -webkit-backdrop-filter: blur(var(--blur)); }}
+    html[data-style="matrix"] {{ --body-font: var(--font-mono); --head-font: var(--font-mono); --meta-font: var(--font-mono); --bg-base: #020804; --surface: #041208; --surface-alt: #030d06; --header-bg: rgba(2, 10, 5, 0.94); --text: #b9ffca; --muted: #3fb968; --border: rgba(0, 255, 65, 0.26); --accent: #00ff41; --p1: #ff4d4d; --p1-bg: rgba(255, 77, 77, 0.16); --p2: #facc15; --p2-bg: rgba(250, 204, 21, 0.14); --p3: #00ff41; --p3-bg: rgba(0, 255, 65, 0.14); --p4: #3fb968; --p4-bg: rgba(63, 185, 104, 0.14); --shadow: 0 0 18px rgba(0, 255, 65, 0.08); --radius-card: 2px; --radius-ctrl: 2px; --radius-pill: 2px; --card-pad: 0.85rem 0.9rem; --grid-gap: 0.75rem; --blur: 0px; }}
+    html[data-style="matrix"] body {{ background-image: radial-gradient(circle at 50% 0%, rgba(0, 255, 65, 0.10), transparent 55%), linear-gradient(to bottom, rgba(0, 255, 65, 0.03) 1px, transparent 1px); background-size: 100% 100%, 100% 4px; }}
+    html[data-style="matrix"] body::after {{ content: ""; position: fixed; inset: 0; pointer-events: none; z-index: 999; background: repeating-linear-gradient(to bottom, rgba(0, 0, 0, 0) 0px, rgba(0, 0, 0, 0) 2px, rgba(0, 0, 0, 0.16) 3px); }}
+    html[data-style="matrix"] header.hero h1, html[data-style="matrix"] .headline {{ color: #00ff41; text-shadow: 0 0 8px rgba(0, 255, 65, 0.35); }}
+    html[data-style="matrix"] header.hero h1 {{ text-transform: uppercase; letter-spacing: 0.04em; font-size: clamp(1.15rem, 4vw, 1.55rem); }}
+    html[data-style="matrix"] .brand-eyebrow::before {{ content: "SYS:// "; }}
+    html[data-style="matrix"] .style-btn.active, html[data-style="matrix"] .pill.active {{ background: #00ff41; border-color: #00ff41; color: #020804; box-shadow: 0 0 10px rgba(0, 255, 65, 0.4); }}
+    html[data-style="matrix"] .action-box {{ border-left: 3px solid #00ff41; }}
+    html[data-style="matrix"] .action-text::before {{ content: "> "; color: #00ff41; }}
     * {{ box-sizing: border-box; -webkit-tap-highlight-color: transparent; }}
-    html, body {{
-      margin: 0; padding: 0; min-height: 100%;
-      font-family: var(--body-font);
-      font-size: var(--body-size);
-      color: var(--text);
-      background-color: var(--bg-base);
-      line-height: var(--body-lh);
-      overflow-x: hidden;
-    }}
-    .shell {{
-      max-width: var(--shell-max);
-      margin: 0 auto;
-      padding: calc(0.75rem + env(safe-area-inset-top)) calc(0.9rem + env(safe-area-inset-right)) calc(3rem + env(safe-area-inset-bottom)) calc(0.9rem + env(safe-area-inset-left));
-    }}
-    header.hero {{
-      display: flex; flex-wrap: wrap; align-items: flex-start; justify-content: space-between;
-      gap: 0.75rem; padding: 0.85rem 0 0.7rem;
-    }}
-    .brand-eyebrow {{
-      font-family: var(--meta-font); font-size: 0.72rem; font-weight: 700;
-      letter-spacing: 0.08em; text-transform: uppercase; color: var(--accent);
-      cursor: pointer; user-select: none;
-    }}
-    header.hero h1 {{
-      font-family: var(--head-font); margin: 0.15rem 0 0.2rem;
-      font-size: clamp(1.35rem, 4.5vw, 1.9rem); line-height: 1.15;
-    }}
+    html, body {{ margin: 0; padding: 0; min-height: 100%; font-family: var(--body-font); font-size: var(--body-size); color: var(--text); background-color: var(--bg-base); line-height: var(--body-lh); overflow-x: hidden; }}
+    .shell {{ max-width: var(--shell-max); margin: 0 auto; padding: calc(0.75rem + env(safe-area-inset-top)) calc(0.9rem + env(safe-area-inset-right)) calc(3rem + env(safe-area-inset-bottom)) calc(0.9rem + env(safe-area-inset-left)); }}
+    header.hero {{ display: flex; flex-wrap: wrap; align-items: flex-start; justify-content: space-between; gap: 0.75rem; padding: 0.85rem 0 0.7rem; }}
+    .brand-eyebrow {{ font-family: var(--meta-font); font-size: 0.72rem; font-weight: 700; letter-spacing: 0.08em; text-transform: uppercase; color: var(--accent); cursor: pointer; user-select: none; }}
+    header.hero h1 {{ font-family: var(--head-font); margin: 0.15rem 0 0.2rem; font-size: clamp(1.35rem, 4.5vw, 1.9rem); line-height: 1.15; }}
     .hero-sub {{ margin: 0; font-size: 0.86rem; color: var(--muted); }}
     .header-actions {{ display: flex; flex-wrap: wrap; align-items: center; gap: 0.45rem; }}
-    .style-switcher {{
-      display: inline-flex; flex-wrap: wrap; border: 1px solid var(--border); border-radius: var(--radius-ctrl);
-      background: var(--surface); padding: 2px; gap: 2px;
-    }}
-    .style-btn {{
-      min-height: 36px; padding: 0 0.6rem; border: none; border-radius: calc(var(--radius-ctrl) - 2px);
-      background: transparent; color: var(--muted); font-family: var(--meta-font);
-      font-size: 0.73rem; font-weight: 700; cursor: pointer;
-    }}
+    .style-switcher {{ display: inline-flex; flex-wrap: wrap; border: 1px solid var(--border); border-radius: var(--radius-ctrl); background: var(--surface); padding: 2px; gap: 2px; }}
+    .style-btn {{ min-height: 36px; padding: 0 0.6rem; border: none; border-radius: calc(var(--radius-ctrl) - 2px); background: transparent; color: var(--muted); font-family: var(--meta-font); font-size: 0.73rem; font-weight: 700; cursor: pointer; }}
     .style-btn.active {{ background: var(--accent); color: #ffffff; }}
-    .theme-btn, .back-link {{
-      min-height: 40px; padding: 0 0.85rem; border-radius: var(--radius-ctrl);
-      border: 1px solid var(--border); background: var(--surface); color: var(--text);
-      font-family: var(--meta-font); font-size: 0.76rem; font-weight: 700; cursor: pointer;
-      white-space: nowrap; text-decoration: none; display: inline-flex; align-items: center;
-    }}
+    .theme-btn, .back-link {{ min-height: 40px; padding: 0 0.85rem; border-radius: var(--radius-ctrl); border: 1px solid var(--border); background: var(--surface); color: var(--text); font-family: var(--meta-font); font-size: 0.76rem; font-weight: 700; cursor: pointer; white-space: nowrap; text-decoration: none; display: inline-flex; align-items: center; }}
     .theme-btn[aria-pressed="true"] {{ border-color: var(--accent); color: var(--accent); }}
-    .controls {{
-      position: sticky; top: env(safe-area-inset-top); z-index: 20; margin: 0.25rem 0 1rem; padding: 0.65rem;
-      border-radius: var(--radius-card); background: var(--header-bg); border: 1px solid var(--border);
-      box-shadow: var(--shadow); display: flex; flex-direction: column; gap: 0.5rem;
-    }}
-    #search-input {{
-      width: 100%; min-height: 42px; padding: 0 0.85rem; border-radius: var(--radius-ctrl);
-      border: 1px solid var(--border); background: var(--surface); color: var(--text); font-size: 16px; outline: none;
-    }}
+    .controls {{ position: sticky; top: env(safe-area-inset-top); z-index: 20; margin: 0.25rem 0 1rem; padding: 0.65rem; border-radius: var(--radius-card); background: var(--header-bg); border: 1px solid var(--border); box-shadow: var(--shadow); display: flex; flex-direction: column; gap: 0.5rem; }}
+    #search-input {{ width: 100%; min-height: 42px; padding: 0 0.85rem; border-radius: var(--radius-ctrl); border: 1px solid var(--border); background: var(--surface); color: var(--text); font-size: 16px; outline: none; }}
     #search-input:focus {{ border-color: var(--accent); }}
     .pill-strip {{ display: flex; gap: 0.35rem; overflow-x: auto; padding-bottom: 2px; scrollbar-width: none; }}
     .pill-strip::-webkit-scrollbar {{ display: none; }}
-    .pill {{
-      flex: 0 0 auto; min-height: 36px; padding: 0 0.72rem; border-radius: var(--radius-pill);
-      border: 1px solid var(--border); background: var(--surface); color: var(--text);
-      font-family: var(--meta-font); font-size: 0.76rem; font-weight: 700; cursor: pointer;
-    }}
+    .pill {{ flex: 0 0 auto; min-height: 36px; padding: 0 0.72rem; border-radius: var(--radius-pill); border: 1px solid var(--border); background: var(--surface); color: var(--text); font-family: var(--meta-font); font-size: 0.76rem; font-weight: 700; cursor: pointer; }}
     .pill.active {{ background: var(--accent); border-color: var(--accent); color: #ffffff; }}
     .grid {{ display: grid; grid-template-columns: 1fr; gap: var(--grid-gap); }}
     @media (min-width: 780px) {{ .grid {{ grid-template-columns: repeat(2, minmax(0, 1fr)); }} }}
-    .card {{
-      background: var(--surface); border: 1px solid var(--border); border-left-width: 4px;
-      border-radius: var(--radius-card); padding: var(--card-pad); box-shadow: var(--shadow);
-      display: flex; flex-direction: column; gap: 0.5rem;
-    }}
+    .card {{ background: var(--surface); border: 1px solid var(--border); border-left-width: 4px; border-radius: var(--radius-card); padding: var(--card-pad); box-shadow: var(--shadow); display: flex; flex-direction: column; gap: 0.5rem; }}
     .card[data-priority="P1"] {{ border-left-color: var(--p1); }}
     .card[data-priority="P2"] {{ border-left-color: var(--p2); }}
     .card[data-priority="P3"] {{ border-left-color: var(--p3); }}
@@ -818,66 +593,34 @@ def shared_theme_styles(
     .card.hidden {{ display: none; }}
     .card-top {{ display: flex; flex-wrap: wrap; align-items: center; gap: 0.35rem; font-family: var(--meta-font); font-size: 0.7rem; }}
     .badge {{ padding: 0.16rem 0.46rem; border-radius: var(--radius-pill); font-weight: 800; letter-spacing: 0.04em; }}
-    .prio-p1 {{ color: var(--p1); background: var(--p1-bg); }}
-    .prio-p2 {{ color: var(--p2); background: var(--p2-bg); }}
-    .prio-p3 {{ color: var(--p3); background: var(--p3-bg); }}
-    .prio-p4 {{ color: var(--p4); background: var(--p4-bg); }}
+    .prio-p1 {{ color: var(--p1); background: var(--p1-bg); }} .prio-p2 {{ color: var(--p2); background: var(--p2-bg); }}
+    .prio-p3 {{ color: var(--p3); background: var(--p3-bg); }} .prio-p4 {{ color: var(--p4); background: var(--p4-bg); }}
     .tag {{ padding: 0.14rem 0.44rem; border-radius: var(--radius-pill); border: 1px solid var(--border); color: var(--muted); font-weight: 600; }}
     .source {{ color: var(--muted); margin-left: auto; font-size: 0.69rem; }}
     .headline {{ font-family: var(--head-font); margin: 0; font-size: 1.03rem; line-height: 1.3; letter-spacing: -0.01em; }}
     .synopsis {{ margin: 0; font-size: 0.91rem; color: var(--text); opacity: 0.93; }}
-    .detail-panel {{
-      padding: 0.6rem 0.7rem; border-radius: var(--radius-ctrl); background: var(--surface-alt); border: 1px dashed var(--border);
-    }}
+    .detail-panel {{ padding: 0.6rem 0.7rem; border-radius: var(--radius-ctrl); background: var(--surface-alt); border: 1px dashed var(--border); }}
     .detail-notes {{ margin: 0; font-size: 0.84rem; color: var(--text); }}
-    .action-box {{
-      margin-top: auto; padding: 0.6rem 0.7rem; border-radius: var(--radius-ctrl); background: var(--surface-alt);
-      border: 1px solid var(--border); font-size: 0.82rem; color: var(--muted); display: flex; flex-direction: column; gap: 0.4rem;
-    }}
+    .action-box {{ margin-top: auto; padding: 0.6rem 0.7rem; border-radius: var(--radius-ctrl); background: var(--surface-alt); border: 1px solid var(--border); font-size: 0.82rem; color: var(--muted); display: flex; flex-direction: column; gap: 0.4rem; }}
     .action-box strong {{ color: var(--text); }}
     .card-actions {{ display: flex; align-items: center; justify-content: space-between; gap: 0.5rem; flex-wrap: wrap; }}
     .btn-row {{ display: flex; align-items: center; gap: 0.4rem; flex-wrap: wrap; }}
-    .expand-btn, .reader-btn {{
-      min-height: 34px; padding: 0 0.65rem; border-radius: var(--radius-ctrl); border: 1px solid var(--border);
-      background: var(--surface); color: var(--text); font-family: var(--meta-font);
-      font-size: 0.74rem; font-weight: 700; cursor: pointer; text-decoration: none; display: inline-flex; align-items: center;
-    }}
+    .expand-btn, .reader-btn {{ min-height: 34px; padding: 0 0.65rem; border-radius: var(--radius-ctrl); border: 1px solid var(--border); background: var(--surface); color: var(--text); font-family: var(--meta-font); font-size: 0.74rem; font-weight: 700; cursor: pointer; text-decoration: none; display: inline-flex; align-items: center; }}
     .reader-btn {{ border-color: var(--accent); color: var(--accent); }}
     .ext-link {{ color: var(--muted); font-family: var(--meta-font); font-size: 0.74rem; font-weight: 600; text-decoration: none; }}
     .ext-link:hover {{ color: var(--accent); text-decoration: underline; }}
-    .reader-article {{
-      max-width: 780px; margin: 0.5rem auto 0; background: var(--surface); border: 1px solid var(--border);
-      border-radius: var(--radius-card); padding: 1.15rem 1.1rem; box-shadow: var(--shadow);
-      display: flex; flex-direction: column; gap: 0.85rem;
-    }}
-    .reader-section {{
-      padding: 0.8rem 0.85rem; border-radius: var(--radius-ctrl); background: var(--surface-alt); border: 1px solid var(--border);
-    }}
+    .reader-article {{ max-width: 780px; margin: 0.5rem auto 0; background: var(--surface); border: 1px solid var(--border); border-radius: var(--radius-card); padding: 1.15rem 1.1rem; box-shadow: var(--shadow); display: flex; flex-direction: column; gap: 0.85rem; }}
+    .reader-section {{ padding: 0.8rem 0.85rem; border-radius: var(--radius-ctrl); background: var(--surface-alt); border: 1px solid var(--border); }}
     .reader-section h2 {{ font-family: var(--head-font); font-size: 0.95rem; margin: 0 0 0.35rem; }}
     .reader-section p {{ margin: 0; font-size: 0.9rem; }}
     .reader-body h2, .reader-body h3 {{ font-family: var(--head-font); margin: 1.1rem 0 0.35rem; line-height: 1.25; }}
     .reader-body p {{ margin: 0 0 0.85rem; font-size: 0.98rem; line-height: 1.62; }}
-    .reader-body blockquote {{
-      margin: 0.8rem 0; padding: 0.5rem 0.85rem; border-left: 3px solid var(--accent);
-      background: var(--surface-alt); color: var(--muted);
-    }}
-    .empty {{
-      grid-column: 1 / -1; text-align: center; padding: 2rem 1rem; color: var(--muted);
-      background: var(--surface); border-radius: var(--radius-card); border: 1px solid var(--border);
-    }}
-    .meta-footer {{
-      margin-top: 1.5rem; text-align: center; font-family: var(--meta-font); font-size: 0.74rem; color: var(--muted);
-    }}
-    #feed-modal {{
-      display: none; position: fixed; inset: 0; z-index: 1000; background: rgba(0,0,0,0.65);
-      padding: 1rem; align-items: center; justify-content: center;
-    }}
+    .reader-body blockquote {{ margin: 0.8rem 0; padding: 0.5rem 0.85rem; border-left: 3px solid var(--accent); background: var(--surface-alt); color: var(--muted); }}
+    .empty {{ grid-column: 1 / -1; text-align: center; padding: 2rem 1rem; color: var(--muted); background: var(--surface); border-radius: var(--radius-card); border: 1px solid var(--border); }}
+    .meta-footer {{ margin-top: 1.5rem; text-align: center; font-family: var(--meta-font); font-size: 0.74rem; color: var(--muted); }}
+    #feed-modal {{ display: none; position: fixed; inset: 0; z-index: 1000; background: rgba(0,0,0,0.65); padding: 1rem; align-items: center; justify-content: center; }}
     #feed-modal.open {{ display: flex; }}
-    .modal-panel {{
-      width: 100%; max-width: 600px; background: var(--surface); color: var(--text);
-      border: 1px solid var(--border); border-radius: var(--radius-card); padding: 1rem;
-      display: flex; flex-direction: column; gap: 0.6rem; box-shadow: var(--shadow);
-    }}
+    .modal-panel {{ width: 100%; max-width: 600px; background: var(--surface); color: var(--text); border: 1px solid var(--border); border-radius: var(--radius-card); padding: 1rem; display: flex; flex-direction: column; gap: 0.6rem; box-shadow: var(--shadow); }}
   </style>
 </head>
   <script id="repo-feeds-b64" type="application/json">"{esc(feeds_b64)}"</script>
@@ -958,21 +701,9 @@ def shared_switcher_script() -> str:
       applyTheme(localStorage.getItem("uk_briefing_theme") || "dark");
       applyReading(localStorage.getItem("uk_briefing_reading") === "true");
 
-      styleBtns.forEach((btn) => {
-        btn.addEventListener("click", () => applyStyle(btn.dataset.style));
-      });
-
-      if (themeBtn) {
-        themeBtn.addEventListener("click", () => {
-          applyTheme(root.getAttribute("data-theme") === "dark" ? "light" : "dark");
-        });
-      }
-
-      if (readingBtn) {
-        readingBtn.addEventListener("click", () => {
-          applyReading(root.getAttribute("data-reading") !== "true");
-        });
-      }
+      styleBtns.forEach((btn) => btn.addEventListener("click", () => applyStyle(btn.dataset.style)));
+      themeBtn?.addEventListener("click", () => applyTheme(root.getAttribute("data-theme") === "dark" ? "light" : "dark"));
+      readingBtn?.addEventListener("click", () => applyReading(root.getAttribute("data-reading") !== "true"));
 
       const STORAGE_KEY = "uk_briefing_local_feeds_v1";
       const modal = document.getElementById("feed-modal");
@@ -987,9 +718,7 @@ def shared_switcher_script() -> str:
           const rawB64 = JSON.parse(b64El?.textContent || '""');
           const bytes = Uint8Array.from(atob(rawB64), (c) => c.charCodeAt(0));
           return new TextDecoder().decode(bytes);
-        } catch {
-          return "";
-        }
+        } catch { return ""; }
       };
       const getLocalFeeds = () => {
         try { return JSON.parse(localStorage.getItem(STORAGE_KEY) || "[]"); } catch { return []; }
@@ -1026,10 +755,7 @@ def shared_switcher_script() -> str:
 
       document.getElementById("feed-test-btn")?.addEventListener("click", async () => {
         const u = (urlInput?.value || "").trim();
-        if (!/^https?:\\/\\//i.test(u)) {
-          if (status) status.textContent = "Enter a valid http(s) URL.";
-          return;
-        }
+        if (!/^https?:\\/\\//i.test(u)) { if (status) status.textContent = "Enter a valid http(s) URL."; return; }
         if (status) status.textContent = "Testing feed...";
         try {
           const res = await fetch(u);
@@ -1071,52 +797,29 @@ def shared_switcher_script() -> str:
 
 
 def render_article_reader_html(
-    card: BriefingCard,
-    prio: str,
-    cat: str,
-    reader_rel_path: str,
-    blocks: list[tuple[str, str]],
-    dateline: str,
-    feeds_txt_raw: str,
+    card: BriefingCard, prio: str, cat: str, reader_rel_path: str,
+    blocks: list[tuple[str, str]], dateline: str, feeds_txt_raw: str,
 ) -> str:
     esc = html.escape
-    manifest_uri, icon_uri = build_inline_manifest_uri(
-        card.headline, short_name="Briefing Note", start_url=f"../{reader_rel_path}"
-    )
-    head = shared_theme_styles(
-        manifest_uri, icon_uri, f"{card.headline} — UK Ops Brief", feeds_txt_raw, GITHUB_FEEDS_EDIT_URL
-    )
+    manifest_uri, icon_uri = build_inline_manifest_uri(card.headline, short_name="Briefing Note", start_url=f"../{reader_rel_path}")
+    head = shared_theme_styles(manifest_uri, icon_uri, f"{card.headline} — UK Ops Brief", feeds_txt_raw, GITHUB_FEEDS_EDIT_URL)
     url = safe_url(card.url)
-    ext_html = (
-        f'<a class="ext-link" href="{url}" target="_blank" rel="noopener noreferrer">Original source ↗</a>'
-        if url
-        else ""
-    )
-
+    ext_html = f'<a class="ext-link" href="{url}" target="_blank" rel="noopener noreferrer">Original source ↗</a>' if url else ""
     if blocks:
-        body_parts = []
-        for tag, text in blocks:
-            if tag in ("h1", "h2", "h3", "h4"):
-                body_parts.append(f"<h2>{esc(text)}</h2>")
-            elif tag == "blockquote":
-                body_parts.append(f"<blockquote><p>{esc(text)}</p></blockquote>")
-            else:
-                body_parts.append(f"<p>{esc(text)}</p>")
+        body_parts = [
+            f"<h2>{esc(text)}</h2>" if tag in ("h1", "h2", "h3", "h4")
+            else f"<blockquote><p>{esc(text)}</p></blockquote>" if tag == "blockquote"
+            else f"<p>{esc(text)}</p>"
+            for tag, text in blocks
+        ]
         body_html = "\n        ".join(body_parts)
     else:
-        body_html = (
-            "<p>Full source HTML could not be extracted cleanly (blocked, paywalled, or feed-only). "
-            "Use the AI synopsis, technical notes, and status box above—or open the original source link if needed.</p>"
-        )
-
+        body_html = "<p>Full source HTML could not be extracted cleanly (blocked, paywalled, or feed-only). Use the AI synopsis, technical notes, and status box above—or open the original source link if needed.</p>"
     return f"""{head}
 <body>
   <div class="shell">
     <header class="hero">
-      <div>
-        <div class="brand-eyebrow">{esc(dateline)} · {esc(card.source)}</div>
-        <h1>{esc(card.headline)}</h1>
-      </div>
+      <div><div class="brand-eyebrow">{esc(dateline)} · {esc(card.source)}</div><h1>{esc(card.headline)}</h1></div>
       <div class="header-actions">
         <a class="back-link" href="../index.html">← Briefing</a>
         <div class="style-switcher" role="group" aria-label="Layout style">
@@ -1129,61 +832,29 @@ def render_article_reader_html(
         <button type="button" id="theme-toggle" class="theme-btn">Light</button>
       </div>
     </header>
-
     <article class="reader-article">
-      <div class="card-top">
-        <span class="badge prio-{prio.lower()}">{prio}</span>
-        <span class="tag">{esc(cat)}</span>
-        <span class="source">{esc(card.source)}{f" · {esc(card.published)}" if card.published else ""}</span>
-      </div>
-
-      <section class="reader-section">
-        <h2>AI Synopsis</h2>
-        <p>{esc(card.synopsis)}</p>
-      </section>
-
-      <section class="reader-section">
-        <h2>Technical Context</h2>
-        <p>{esc(card.technical_notes)}</p>
-      </section>
-
-      <section class="reader-section">
-        <h2>Status / Action</h2>
-        <p>{esc(card.action)}</p>
-      </section>
-
-      <section class="reader-body">
-        <h2>Extracted Article Text</h2>
-        {body_html}
-      </section>
-
-      <div class="card-actions">
-        <a class="back-link" href="../index.html">← Back to Briefing</a>
-        {ext_html}
-      </div>
+      <div class="card-top"><span class="badge prio-{prio.lower()}">{prio}</span><span class="tag">{esc(cat)}</span><span class="source">{esc(card.source)}{f" · {esc(card.published)}" if card.published else ""}</span></div>
+      <section class="reader-section"><h2>AI Synopsis</h2><p>{esc(card.synopsis)}</p></section>
+      <section class="reader-section"><h2>Technical Context</h2><p>{esc(card.technical_notes)}</p></section>
+      <section class="reader-section"><h2>Status / Action</h2><p>{esc(card.action)}</p></section>
+      <section class="reader-body"><h2>Extracted Article Text</h2>{body_html}</section>
+      <div class="card-actions"><a class="back-link" href="../index.html">← Back to Briefing</a>{ext_html}</div>
     </article>
   </div>
 {shared_switcher_script()}
-</body>
-</html>
-"""
+</body></html>"""
 
 
-def build_article_pages(
-    sorted_cards: list[BriefingCard], dateline: str, feeds_txt_raw: str
-) -> dict[int, str]:
+def build_article_pages(sorted_cards: list[BriefingCard], dateline: str, feeds_txt_raw: str) -> dict[int, str]:
     ARTICLES_OUT_DIR.mkdir(parents=True, exist_ok=True)
     for old_file in ARTICLES_OUT_DIR.glob("*.html"):
         old_file.unlink()
-
     links_by_idx: dict[int, str] = {}
     fetched_count = 0
-
     for idx, c in enumerate(sorted_cards):
         prio = c.priority.upper() if c.priority.upper() in {"P1", "P2", "P3", "P4"} else "P3"
         cat = (c.category or "Industry").strip()
         rel_path = f"articles/item-{idx + 1:02d}.html"
-
         blocks: list[tuple[str, str]] = []
         if fetched_count < MAX_SCRAPED_ARTICLES and c.url.startswith(("https://", "http://")):
             fetched_count += 1
@@ -1191,30 +862,23 @@ def build_article_pages(
                 blocks = extract_article_blocks(c.url)
             except Exception as exc:
                 log(f"[reader-skip] {c.url} -> {exc}")
-
-        page_html = render_article_reader_html(
-            c, prio, cat, rel_path, blocks, dateline, feeds_txt_raw
+        (ARTICLES_OUT_DIR / f"item-{idx + 1:02d}.html").write_text(
+            render_article_reader_html(c, prio, cat, rel_path, blocks, dateline, feeds_txt_raw),
+            encoding="utf-8",
         )
-        (ARTICLES_OUT_DIR / f"item-{idx + 1:02d}.html").write_text(page_html, encoding="utf-8")
         links_by_idx[idx] = rel_path
-
     log(f"[ok]   Built {len(links_by_idx)} in-site reader pages ({fetched_count} URLs fetched).")
     return links_by_idx
 
 
 def render_html(
-    edition: BriefingEdition,
-    sorted_cards: list[BriefingCard],
-    reader_links: dict[int, str],
-    dateline: str,
-    updated_utc: str,
-    feeds_txt_raw: str,
+    edition: BriefingEdition, sorted_cards: list[BriefingCard], reader_links: dict[int, str],
+    dateline: str, updated_utc: str, feeds_txt_raw: str,
 ) -> str:
     esc = html.escape
     counts = {"P1": 0, "P2": 0, "P3": 0, "P4": 0}
     categories = set()
     cards_html_parts = []
-
     for idx, c in enumerate(sorted_cards):
         prio = c.priority.upper() if c.priority.upper() in counts else "P3"
         counts[prio] += 1
@@ -1222,58 +886,29 @@ def render_html(
         categories.add(cat)
         url = safe_url(c.url)
         reader_href = esc(reader_links[idx], quote=True)
-        read_link = (
-            f'<a class="ext-link" href="{url}" target="_blank" rel="noopener noreferrer">Source ↗</a>'
-            if url
-            else ""
-        )
+        read_link = f'<a class="ext-link" href="{url}" target="_blank" rel="noopener noreferrer">Source ↗</a>' if url else ""
         pub_span = f" · {esc(c.published)}" if c.published else ""
         detail_id = f"detail-{idx}"
-
         cards_html_parts.append(f"""
       <article class="card" data-priority="{prio}" data-category="{esc(cat)}">
-        <div class="card-top">
-          <span class="badge prio-{prio.lower()}">{prio}</span>
-          <span class="tag">{esc(cat)}</span>
-          <span class="source">{esc(c.source)}{pub_span}</span>
-        </div>
+        <div class="card-top"><span class="badge prio-{prio.lower()}">{prio}</span><span class="tag">{esc(cat)}</span><span class="source">{esc(c.source)}{pub_span}</span></div>
         <h2 class="headline"><a href="{reader_href}" style="color:inherit;text-decoration:none;">{esc(c.headline)}</a></h2>
         <p class="synopsis">{esc(c.synopsis)}</p>
-        <div class="detail-panel" id="{detail_id}" hidden>
-          <p class="detail-notes"><strong>Technical Context:</strong> {esc(c.technical_notes)}</p>
-        </div>
+        <div class="detail-panel" id="{detail_id}" hidden><p class="detail-notes"><strong>Technical Context:</strong> {esc(c.technical_notes)}</p></div>
         <div class="action-box">
           <div class="action-text"><strong>Status / Action:</strong> {esc(c.action)}</div>
-          <div class="card-actions">
-            <div class="btn-row">
-              <a class="reader-btn" href="{reader_href}">In-page view</a>
-              <button type="button" class="expand-btn" data-target="{detail_id}" aria-expanded="false">More notes</button>
-            </div>
-            {read_link}
-          </div>
+          <div class="card-actions"><div class="btn-row"><a class="reader-btn" href="{reader_href}">In-page view</a><button type="button" class="expand-btn" data-target="{detail_id}" aria-expanded="false">More notes</button></div>{read_link}</div>
         </div>
       </article>""")
-
     cards_html = "\n".join(cards_html_parts) or '<p class="empty">No items passed triage in this run.</p>'
-    cat_buttons = "\n".join(
-        f'<button type="button" class="pill cat-btn" data-cat="{esc(cat)}">{esc(cat)}</button>'
-        for cat in sorted(categories)
-    )
-
+    cat_buttons = "\n".join(f'<button type="button" class="pill cat-btn" data-cat="{esc(cat)}">{esc(cat)}</button>' for cat in sorted(categories))
     manifest_uri, icon_uri = build_inline_manifest_uri(edition.title)
-    head = shared_theme_styles(
-        manifest_uri, icon_uri, f"{edition.title} — {dateline}", feeds_txt_raw, GITHUB_FEEDS_EDIT_URL
-    )
-
+    head = shared_theme_styles(manifest_uri, icon_uri, f"{edition.title} — {dateline}", feeds_txt_raw, GITHUB_FEEDS_EDIT_URL)
     return f"""{head}
 <body>
   <div class="shell">
     <header class="hero">
-      <div>
-        <div class="brand-eyebrow">{esc(dateline)} · Updated {esc(updated_utc)}</div>
-        <h1>{esc(edition.title)}</h1>
-        <p class="hero-sub">{esc(edition.subtitle)}</p>
-      </div>
+      <div><div class="brand-eyebrow">{esc(dateline)} · Updated {esc(updated_utc)}</div><h1>{esc(edition.title)}</h1><p class="hero-sub">{esc(edition.subtitle)}</p></div>
       <div class="header-actions">
         <div class="style-switcher" role="group" aria-label="Layout style">
           <button type="button" class="style-btn" data-style="console">Console</button>
@@ -1285,7 +920,6 @@ def render_html(
         <button type="button" id="theme-toggle" class="theme-btn">Light</button>
       </div>
     </header>
-
     <section class="controls" aria-label="Briefing filters">
       <input id="search-input" type="search" placeholder="Search errors, KBs, Intune, OOBE, NCSC, CISA..." autocomplete="off" />
       <div class="pill-strip" aria-label="Priority filter">
@@ -1300,11 +934,7 @@ def render_html(
         {cat_buttons}
       </div>
     </section>
-
-    <main class="grid" id="cards-grid">
-      {cards_html}
-    </main>
-
+    <main class="grid" id="cards-grid">{cards_html}</main>
     <p class="empty" id="no-matches" style="display:none;">No briefings match your current search or filters.</p>
     <footer class="meta-footer">Showing <span id="visible-count">{len(sorted_cards)}</span> of {len(sorted_cards)} items · Built for mobile &amp; desktop</footer>
   </div>
@@ -1317,58 +947,34 @@ def render_html(
       const catBtns = Array.from(document.querySelectorAll(".cat-btn"));
       const noMatches = document.getElementById("no-matches");
       const visibleCount = document.getElementById("visible-count");
-
-      let activePrio = "ALL";
-      let activeCat = "ALL";
-
-      document.querySelectorAll(".expand-btn").forEach((btn) => {{
-        btn.addEventListener("click", () => {{
-          const panel = document.getElementById(btn.dataset.target);
-          if (!panel) return;
-          const isOpen = !panel.hidden;
-          panel.hidden = isOpen;
-          btn.setAttribute("aria-expanded", String(!isOpen));
-          btn.textContent = isOpen ? "More notes" : "Less notes";
-        }});
-      }});
-
+      let activePrio = "ALL", activeCat = "ALL";
+      document.querySelectorAll(".expand-btn").forEach((btn) => btn.addEventListener("click", () => {{
+        const panel = document.getElementById(btn.dataset.target);
+        if (!panel) return;
+        const isOpen = !panel.hidden;
+        panel.hidden = isOpen;
+        btn.setAttribute("aria-expanded", String(!isOpen));
+        btn.textContent = isOpen ? "More notes" : "Less notes";
+      }}));
       function applyFilters() {{
         const q = (searchEl.value || "").trim().toLowerCase();
         let shown = 0;
         for (const card of cards) {{
-          const matchPrio = activePrio === "ALL" || card.dataset.priority === activePrio;
-          const matchCat = activeCat === "ALL" || card.dataset.category === activeCat;
-          const matchQuery = !q || card.textContent.toLowerCase().includes(q);
-          const visible = matchPrio && matchCat && matchQuery;
+          const visible = (activePrio === "ALL" || card.dataset.priority === activePrio)
+            && (activeCat === "ALL" || card.dataset.category === activeCat)
+            && (!q || card.textContent.toLowerCase().includes(q));
           card.classList.toggle("hidden", !visible);
           if (visible) shown += 1;
         }}
         visibleCount.textContent = String(shown);
         noMatches.style.display = shown === 0 ? "block" : "none";
       }}
-
-      prioBtns.forEach((btn) => {{
-        btn.addEventListener("click", () => {{
-          activePrio = btn.dataset.prio;
-          prioBtns.forEach((b) => b.classList.toggle("active", b === btn));
-          applyFilters();
-        }});
-      }});
-
-      catBtns.forEach((btn) => {{
-        btn.addEventListener("click", () => {{
-          activeCat = btn.dataset.cat;
-          catBtns.forEach((b) => b.classList.toggle("active", b === btn));
-          applyFilters();
-        }});
-      }});
-
+      prioBtns.forEach((btn) => btn.addEventListener("click", () => {{ activePrio = btn.dataset.prio; prioBtns.forEach((b) => b.classList.toggle("active", b === btn)); applyFilters(); }}));
+      catBtns.forEach((btn) => btn.addEventListener("click", () => {{ activeCat = btn.dataset.cat; catBtns.forEach((b) => b.classList.toggle("active", b === btn)); applyFilters(); }}));
       searchEl.addEventListener("input", applyFilters);
     }})();
   </script>
-</body>
-</html>
-"""
+</body></html>"""
 
 
 def main() -> None:
@@ -1393,14 +999,12 @@ def main() -> None:
         return
 
     priority_order = {"P1": 0, "P2": 1, "P3": 2, "P4": 3}
-    sorted_cards = sorted(
-        edition.cards, key=lambda c: priority_order.get(c.priority.upper(), 9)
-    )
+    sorted_cards = sorted(edition.cards, key=lambda c: priority_order.get(c.priority.upper(), 9))
     reader_links = build_article_pages(sorted_cards, dateline, feeds_txt_raw)
-    html_page = render_html(
-        edition, sorted_cards, reader_links, dateline, updated_utc, feeds_txt_raw
+    HTML_OUT_FILE.write_text(
+        render_html(edition, sorted_cards, reader_links, dateline, updated_utc, feeds_txt_raw),
+        encoding="utf-8",
     )
-    HTML_OUT_FILE.write_text(html_page, encoding="utf-8")
     log(f"Done! Wrote {HTML_OUT_FILE.resolve()} with {len(sorted_cards)} cards.")
 
 
